@@ -406,6 +406,12 @@ void minimap_set_square(bool square);
 // the car sit above the opaque 36 px bottom strip instead of hidden under it.
 void minimap_set_pin_margins(float top, float right, float bottom, float left);
 
+// PORT: the HUD's chips and buttons over a square panel, as screen rects
+// {x0, y0, x1, y1}. A fixed marker off the map is drawn centred on the first
+// edge its bearing from the car meets -- the panel's, the bottom margin's or
+// one of these -- and cut by it (minimap.c, mmStraddle). Copied; up to 12.
+void minimap_set_pin_walls(const float (*rects)[4], int n);
+
 // PORT: touch panning, like a GPS. The view's centre is the car plus a world
 // offset; minimap_pan_px() moves it by a finger's drag in panel pixels (the
 // map follows the finger, rotation included), clamped to the city art.

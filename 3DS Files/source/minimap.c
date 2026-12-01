@@ -181,8 +181,145 @@ void minimap_set_pin_margins(float top, float right, float bottom, float left) {
 	s_pinLeft   = left   > 0.0f ? left   : 0.0f;
 }
 
-// The square panel's frame colour and how far in a pinned icon sits.
+// How far in a pinned car icon (a panned view) and the north indicator sit.
 #define MM_SQ_PIN_PAD   9.0f
+
+// PORT (the user, 2026-11-26, after a round of mockups): on the square
+// panel a fixed marker off the map is not pulled in to sit whole inside the
+// edge -- that read as the place being right there. It goes where its true
+// bearing from the car first meets something that hides the map (the
+// screen's edge, the GPS strip's band, a HUD chip or button) and is drawn
+// centred on that line and cut by it: half an icon cannot be on the map, and
+// the cut is the rectangle's stand-in for retail's ring. No pointer, no rim.
+// Rivals never do this: off the map they are not drawn, and zooming out is
+// how they are found.
+#define MM_WALL_MAX 12
+static float s_walls[MM_WALL_MAX][4]; // x0, y0, x1, y1, screen pixels
+static int s_wallN;
+
+void minimap_set_pin_walls(const float (*rects)[4], int n) {
+	s_wallN = 0;
+	for (int i = 0; i < n && s_wallN < MM_WALL_MAX; i++) {
+		if (rects[i][2] <= rects[i][0] || rects[i][3] <= rects[i][1])
+			continue;
+		for (int k = 0; k < 4; k++)
+			s_walls[s_wallN][k] = rects[i][k];
+		s_wallN++;
+	}
+}
+
+// Liang-Barsky: where the segment (cx, cy) + t (dx, dy), t in (0, 1],
+// enters the rect, and through which side (0 left, 1 right, 2 top, 3 bottom).
+static bool mmSegEnter(float cx, float cy, float dx, float dy, const float* r,
+		float* tOut, int* side) {
+	const float p[4] = { -dx, dx, -dy, dy };
+	const float q[4] = { cx - r[0], r[2] - cx, cy - r[1], r[3] - cy };
+	float t0 = 0.0f, t1 = 1.0f;
+	int s0 = -1;
+	for (int i = 0; i < 4; i++) {
+		if (p[i] == 0.0f) {
+			if (q[i] < 0.0f)
+				return false;
+			continue;
+		}
+		const float t = q[i] / p[i];
+		if (p[i] < 0.0f) {
+			if (t > t1)
+				return false;
+			if (t > t0) {
+				t0 = t;
+				s0 = i;
+			}
+		} else {
+			if (t < t0)
+				return false;
+			if (t < t1)
+				t1 = t;
+		}
+	}
+	if (s0 < 0 || t0 <= 0.0f)
+		return false;
+	*tOut = t0;
+	*side = s0;
+	return true;
+}
+
+// The straddle. (u, v) is the marker and (cu, cv) the car, both relative to
+// the panel's centre; the panel is w x h with the GPS strip's band at the
+// bottom. Returns false when the marker is on the map as it is (drawn
+// whole). Otherwise (du, dv) is its centre on the cut and clip[] the part of
+// the screen that keeps the map's side of it.
+static bool mmStraddle(float u, float v, float cu, float cv, float px, float py,
+		float w, float h, float* du, float* dv, float clip[4]) {
+	const float x0 = -w * 0.5f, x1 = w * 0.5f, y0 = -h * 0.5f;
+	const float y1 = h * 0.5f - s_pinBottom;
+	bool hidden = u < x0 || u > x1 || v < y0 || v > y1;
+	for (int i = 0; !hidden && i < s_wallN; i++) {
+		const float* r = s_walls[i];
+		const float wu = u + px, wv = v + py;
+		hidden = wu >= r[0] && wu <= r[2] && wv >= r[1] && wv <= r[3];
+	}
+	if (!hidden)
+		return false;
+	const float dx = u - cu, dy = v - cv;
+	float t = 1.0f;
+	// The map's own bounds, left from the inside.
+	if (dx > 0.0f && (x1 - cu) / dx < t) t = (x1 - cu) / dx;
+	if (dx < 0.0f && (x0 - cu) / dx < t) t = (x0 - cu) / dx;
+	if (dy > 0.0f && (y1 - cv) / dy < t) t = (y1 - cv) / dy;
+	if (dy < 0.0f && (y0 - cv) / dy < t) t = (y0 - cv) / dy;
+	if (t < 0.0f)
+		t = 0.0f;
+	clip[0] = px + x0;
+	clip[1] = py + y0;
+	clip[2] = px + x1;
+	clip[3] = py + y1;
+	// The HUD's chips and buttons, entered from the map's side.
+	for (int i = 0; i < s_wallN; i++) {
+		float te;
+		int side;
+		if (!mmSegEnter(cu + px, cv + py, dx, dy, s_walls[i], &te, &side) || te >= t)
+			continue;
+		t = te;
+		clip[0] = px + x0;
+		clip[1] = py + y0;
+		clip[2] = px + x1;
+		clip[3] = py + y1;
+		const float* r = s_walls[i];
+		if (side == 0) clip[2] = r[0];
+		else if (side == 1) clip[0] = r[2];
+		else if (side == 2) clip[3] = r[1];
+		else clip[1] = r[3];
+	}
+	*du = cu + dx * t;
+	*dv = cv + dy * t;
+	return true;
+}
+
+// PORT: AutoFrame (the same round of mockups). While the GPS has a target
+// and the view is not panned by hand, the camera slides the car off centre
+// -- at most MM_AF_MAX_X across and MM_AF_MAX_Y up or down -- and borrows up
+// to two zoom-out steps (the buttons' own 0.8) so the target sits whole on
+// the map, inside the frame below. When even that does not fit it lets go
+// and the target is straddled like any other marker. Eased, about half a
+// second.
+#define MM_AF_MAX_X   60.0f
+#define MM_AF_MAX_Y   48.0f
+#define MM_AF_LEFT    18.0f  // the frame, in from the panel's left edge
+#define MM_AF_RIGHT   52.0f  // ... its right edge (the zoom column)
+#define MM_AF_TOP     12.0f  // ... below the chip row's margin
+#define MM_AF_BOTTOM  16.0f  // ... above the strip's band
+#define MM_AF_EASE    0.12f
+
+static bool mmFitAxis(float lo, float hi, float lim, float* out) {
+	if (lo > hi)
+		return false;
+	const float v = lo > 0.0f ? lo : (hi < 0.0f ? hi : 0.0f);
+	if (fabsf(v) > lim)
+		return false;
+	*out = v;
+	return true;
+}
 
 // Pin box bounds relative to the panel centre (cx, cy), respecting any HUD
 // strip margins set via minimap_set_pin_margins().
@@ -200,10 +337,22 @@ static void mmPinBounds(float w, float h, float pad,
 
 // Pulls (u, v) in along its own ray from (0, 0) until it lies inside
 // [minU, maxU] x [minV, maxV] -- the square panel's stand-in for mmPlace()'s
-// pin circle. False past `limit` windows, the same rule.
+// pin circle.
+//
+// False past the limit, measured from the panel's own edges, not from the
+// car. Retail's limit is `limit` windows from the car over a disc whose rim
+// is half a window out, so it reaches (limit - 0.5) windows past the rim; the
+// panel (halfW x halfH about the car) gets that same reach past its sides and
+// corners. Testing the car's distance instead was the disc's rule left over
+// on the rectangle: icons came and went on an invisible circle, and one in a
+// corner of the map, on screen, was not drawn at all.
 static bool mmPlaceRect(float u, float v, float windowPx, float limit,
+		float halfW, float halfH,
 		float minU, float maxU, float minV, float maxV, float* du, float* dv) {
-	if (sqrtf(u * u + v * v) >= limit * windowPx)
+	const float ex = fabsf(u) - halfW, ey = fabsf(v) - halfH;
+	const float ox = ex > 0.0f ? ex : 0.0f, oy = ey > 0.0f ? ey : 0.0f;
+	const float reach = (limit - 0.5f) * windowPx;
+	if (ox * ox + oy * oy >= reach * reach)
 		return false;
 	float k = 1.0f;
 	if (u > maxU && maxU > 0.0f) {
@@ -260,6 +409,10 @@ struct Minimap {
 	float lastLimit, lastShortAxis;
 	float lastPinMinU, lastPinMaxU, lastPinMinV, lastPinMaxV;
 	bool  drawn, lastSquare;
+	// AutoFrame's eased camera shift (panel px) and borrowed zoom (1, 0.8,
+	// 0.64), and where the car was drawn relative to the panel's centre.
+	float afX, afY, afB;
+	float lastCarU, lastCarV;
 };
 
 static bool mmPlace(float u, float v, float windowPx, float limit, float radius,
@@ -296,10 +449,19 @@ bool minimap_marker_to_panel(const Minimap* m, float wx, float wy, float* sx, fl
 	float du, dv;
 	if (m->lastSquare
 			? !mmPlaceRect(ru, rv, m->lastShortAxis, m->lastLimit,
+				(m->lastX1 - m->lastX0) * 0.5f, (m->lastY1 - m->lastY0) * 0.5f,
 				m->lastPinMinU, m->lastPinMaxU, m->lastPinMinV, m->lastPinMaxV, &du, &dv)
 			: !mmPlace(ru, rv, m->lastShortAxis, m->lastLimit,
 				MM_PIN * m->lastShortAxis, 0.0f, &du, &dv))
 		return false;
+	if (m->lastSquare) {
+		// Where minimap_draw() put it: whole, or straddling its cut.
+		float clip[4];
+		du = ru;
+		dv = rv;
+		mmStraddle(ru, rv, m->lastCarU, m->lastCarV, m->lastCx, m->lastCy,
+			m->lastX1 - m->lastX0, m->lastY1 - m->lastY0, &du, &dv, clip);
+	}
 	*sx = m->lastCx + du;
 	*sy = m->lastCy + dv;
 	return true;
@@ -468,6 +630,7 @@ Minimap* minimap_open(const char* mapPath, int trackId, const char* hudBunPath,
 	if (!m)
 		return NULL;
 	trackmap_init(&m->map);
+	m->afB = 1.0f;
 	m->originX = originX;
 	m->originY = originY;
 	m->span = span;
@@ -741,6 +904,52 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 	// which is what gives the frame's skirt its room.
 	mmScissor(x, y, w, h);
 
+	// AutoFrame (see MM_AF_MAX_X): the target shift and zoom borrow for this
+	// frame, eased into m->afX/afY/afB, then the view's centre moves by the
+	// shift exactly as a finger's pan would move it (minimap_pan_px()).
+	const float baseWindow = 0.3f / m->zoom / minimap_view_zoom(m);
+	const float afAxis = winPx > 0.0f ? winPx : ((w < h) ? w : h);
+	{
+		float tx = 0.0f, ty = 0.0f, tb = 1.0f;
+		if (square && gps && gps->engaged && gps->icon && !gps->racing
+				&& !minimap_panned(m) && m->span > 0.0f && baseWindow > 0.0f) {
+			const float c = cosf(mapAngle), sn = sinf(mapAngle);
+			const float minX = MM_AF_LEFT - w * 0.5f, maxX = w * 0.5f - MM_AF_RIGHT;
+			const float minY = s_pinTop + MM_AF_TOP - h * 0.5f;
+			const float maxY = h * 0.5f - s_pinBottom - MM_AF_BOTTOM;
+			static const float kBorrow[3] = { 1.0f, 0.8f, 0.64f };
+			for (int b = 0; b < 3; b++) {
+				const float pa = afAxis / (baseWindow / kBorrow[b]);
+				const float u = ((gps->iconX - carWX) / m->span) * pa;
+				const float v = ((carWY - gps->iconY) / m->span) * pa;
+				const float du = u * c - v * sn, dv = u * sn + v * c;
+				float ox, oy;
+				if (mmFitAxis(du - maxX, du - minX, MM_AF_MAX_X, &ox)
+						&& mmFitAxis(dv - maxY, dv - minY, MM_AF_MAX_Y, &oy)) {
+					tx = ox;
+					ty = oy;
+					tb = kBorrow[b];
+					break;
+				}
+			}
+		}
+		if (m->afB <= 0.0f)
+			m->afB = 1.0f;
+		m->afX += (tx - m->afX) * MM_AF_EASE;
+		m->afY += (ty - m->afY) * MM_AF_EASE;
+		m->afB += (tb - m->afB) * MM_AF_EASE;
+		if (fabsf(tx - m->afX) < 0.05f) m->afX = tx;
+		if (fabsf(ty - m->afY) < 0.05f) m->afY = ty;
+		if (fabsf(tb - m->afB) < 0.0005f) m->afB = tb;
+		if ((m->afX != 0.0f || m->afY != 0.0f) && m->span > 0.0f) {
+			const float c = cosf(mapAngle), sn = sinf(mapAngle);
+			const float pa = afAxis / (baseWindow / m->afB);
+			const float su = c * m->afX + sn * m->afY, sv = -sn * m->afX + c * m->afY;
+			worldX += su * m->span / pa;
+			worldY -= sv * m->span / pa;
+		}
+	}
+
 	// Tick's art mapping, literally.
 	const float artX = (worldX - m->originX) / m->span;
 	const float artY = (m->originY - worldY) / m->span;
@@ -754,7 +963,7 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 	// The markers below need the same aperture, and it does not depend on the
 	// map art having loaded -- only on the track record's placement fields --
 	// so it is worked out here rather than inside the map's own block.
-	const float window = 0.3f / m->zoom / minimap_view_zoom(m);
+	const float window = baseWindow / m->afB;
 	const float side = sqrtf(w * w + h * h);
 	const float shortAxis = winPx > 0.0f ? winPx : ((w < h) ? w : h);
 	const float half = (side * 0.5f / shortAxis) * window;
@@ -908,6 +1117,25 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 			}
 		}
 	}
+	// The car on the panel, relative to its centre: the straddle's ray
+	// starts there (at the centre instead while a hand pan has put the car
+	// off the map, where a bearing from it means nothing on screen).
+	float carU = 0.0f, carV = 0.0f;
+	if (perArt > 0.0f && m->span > 0.0f) {
+		const float u = ((carWX - worldX) / m->span) * perArt;
+		const float v = ((worldY - carWY) / m->span) * perArt;
+		carU = u * ca - v * sa;
+		carV = u * sa + v * ca;
+		if (fabsf(carU) > w * 0.5f - 8.0f || carV < -h * 0.5f + 8.0f
+				|| carV > h * 0.5f - s_pinBottom - 8.0f)
+			carU = carV = 0.0f;
+	}
+	m->lastCarU = carU;
+	m->lastCarV = carV;
+	// Where straddled markers went, so the GPS rings know whether their
+	// target already shows as a cut icon.
+	float cutX[8], cutY[8];
+	int cutN = 0;
 	if (markers && markerCount > 0 && perArt > 0.0f) {
 		// The widget colour multiplies the texels, as the engine's vertex
 		// colour does -- C2D_TintSolid would replace them instead.
@@ -923,10 +1151,7 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 			if (slot < 0 || !m->texValid[slot])
 				continue;
 			const u8 el = markers[i].element;
-			// PORT: during an active race or getaway, never distance-cull AI
-			// racers -- pin them cleanly to the panel edge so every rival stays
-			// readable regardless of minimap zoom or gap.
-			const float mLimit = (el == MINIMAP_ELEM_AIRACER && gps && gps->racing) ? 1e9f : limit;
+			const bool rival = el == MINIMAP_ELEM_AIRACER;
 			// artX/artY cancel: the difference of the two art mappings is just
 			// the world delta over the span, with Y flipped as the art's V
 			// axis runs south.
@@ -934,12 +1159,26 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 			const float v = ((worldY - markers[i].worldY) / m->span) * perArt;
 			// citro2d rotates content by (x cos - y sin, x sin + y cos), the
 			// same transform the map quad above gets.
-			float du, dv;
-			if (square ? !mmPlaceRect(u * ca - v * sa, u * sa + v * ca, shortAxis, mLimit,
-					pinMinU, pinMaxU, pinMinV, pinMaxV, &du, &dv)
-				: !mmPlace(u * ca - v * sa, u * sa + v * ca, shortAxis, mLimit,
-					MM_PIN * shortAxis, 0.0f, &du, &dv))
+			const float ru = u * ca - v * sa, rv = u * sa + v * ca;
+			float du = ru, dv = rv;
+			float clip[4];
+			bool cut = false;
+			if (square && rival) {
+				// PORT: rivals are never pinned -- off the map they are not
+				// drawn; zooming out is how they are found (the user).
+				const float r = MM_MARKER_W * 0.5f;
+				if (fabsf(ru) > w * 0.5f + r || fabsf(rv) > h * 0.5f + r)
+					continue;
+			} else if (square) {
+				float pu, pv;
+				if (!mmPlaceRect(ru, rv, shortAxis, limit, w * 0.5f, h * 0.5f,
+						pinMinU, pinMaxU, pinMinV, pinMaxV, &pu, &pv))
+					continue;
+				cut = mmStraddle(ru, rv, carU, carV, cx, cy, w, h, &du, &dv, clip);
+			} else if (!mmPlace(ru, rv, shortAxis, limit,
+					MM_PIN * shortAxis, 0.0f, &du, &dv)) {
 				continue;
+			}
 			const float sx = cx + du;
 			const float sy = cy + dv;
 			C2D_ImageTint tint;
@@ -947,6 +1186,17 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 			if (markers[i].dim)
 				col = (col & 0x00FFFFFFu) | 0x80000000u;
 			C2D_PlainImageTint(&tint, col, 1.0f);
+			if (cut) {
+				// Only the map's side of the cut: the HUD over the other half
+				// is not always opaque.
+				C2D_Flush();
+				mmScissor(clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]);
+				if (cutN < 8) {
+					cutX[cutN] = sx;
+					cutY[cutN] = sy;
+					cutN++;
+				}
+			}
 			if (markers[i].turns) {
 				// The same transform the player's own icon gets below, with
 				// this marker's heading in place of the camera's.
@@ -961,26 +1211,57 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 					MM_MARKER_W / (float)m->sub[slot].width,
 					MM_MARKER_H / (float)m->sub[slot].height);
 			}
+			if (cut) {
+				C2D_Flush();
+				mmScissor(panelX, panelY, panelW, panelH);
+			}
 		}
 		C2D_SetTintMode(C2D_TintSolid);
 	}
 
 	// The GPS icon group: the two rings at GetMinimapArtCenter's point,
-	// through the same placement, above the markers.
+	// through the same placement, above the markers. PORT: while the target
+	// is cut by the edge the rings stop -- they say "here" -- unless no
+	// marker of its own shows there, when one still ring stands in for it,
+	// cut the same way.
 	if (gps && gps->icon && perArt > 0.0f && m->texValid[MM_GPS]) {
 		const float u = ((gps->iconX - worldX) / m->span) * perArt;
 		const float v = ((worldY - gps->iconY) / m->span) * perArt;
-		float du, dv;
-		if (square ? mmPlaceRect(u * ca - v * sa, u * sa + v * ca, shortAxis, limit,
-				pinMinU, pinMaxU, pinMinV, pinMaxV, &du, &dv)
-			: mmPlace(u * ca - v * sa, u * sa + v * ca, shortAxis, limit,
-				MM_PIN * shortAxis, 0.0f, &du, &dv)) {
+		const float ru = u * ca - v * sa, rv = u * sa + v * ca;
+		float du = ru, dv = rv, clip[4];
+		bool cut = false, placed;
+		if (square) {
+			float pu, pv;
+			placed = mmPlaceRect(ru, rv, shortAxis, limit, w * 0.5f, h * 0.5f,
+				pinMinU, pinMaxU, pinMinV, pinMaxV, &pu, &pv);
+			if (placed)
+				cut = mmStraddle(ru, rv, carU, carV, cx, cy, w, h, &du, &dv, clip);
+		} else {
+			placed = mmPlace(ru, rv, shortAxis, limit, MM_PIN * shortAxis, 0.0f, &du, &dv);
+		}
+		bool covered = false;
+		for (int k = 0; cut && k < cutN; k++)
+			if (fabsf(cutX[k] - (cx + du)) < 12.0f && fabsf(cutY[k] - (cy + dv)) < 12.0f)
+				covered = true;
+		const float rw = (float)m->sub[MM_GPS].width, rh = (float)m->sub[MM_GPS].height;
+		if (placed && cut && !covered) {
+			const float px = kRingASize[0] * MM_GPS_SCALE;
+			C2D_ImageTint tint;
+			C2D_PlainImageTint(&tint, s_gpsColor | 0xFF000000u, 1.0f);
+			C2D_SetTintMode(C2D_TintMult);
+			C2D_Flush();
+			mmScissor(clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1]);
+			C2D_DrawImageAt(m->img[MM_GPS], cx + du - px * 0.5f, cy + dv - px * 0.5f,
+				0.25f, &tint, px / rw, px / rh);
+			C2D_Flush();
+			mmScissor(panelX, panelY, panelW, panelH);
+			C2D_SetTintMode(C2D_TintSolid);
+		} else if (placed && !cut) {
 			const float ms = (float)(gps->ms % MM_GPS_LOOP_MS);
 			const float alpha[2] = { mmKeys(kRingAMs, kRingAAlpha, 5, ms),
 			                         mmKeys(kRingBMs, kRingBAlpha, 4, ms) };
 			const float size[2] = { mmKeys(kRingAMs, kRingASize, 5, ms),
 			                        mmKeys(kRingBMs, kRingBSize, 4, ms) };
-			const float rw = (float)m->sub[MM_GPS].width, rh = (float)m->sub[MM_GPS].height;
 			C2D_SetTintMode(C2D_TintMult);
 			for (int k = 0; k < 2; k++) {
 				const float px = size[k] * MM_GPS_SCALE;
@@ -993,7 +1274,6 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 			C2D_SetTintMode(C2D_TintSolid);
 		}
 	}
-
 
 	// The north indicator rides the ring at north. The map turns under it, so
 	// north is screen-up only while the map is unrotated; the rest of the time
@@ -1011,7 +1291,7 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 			float nMinU, nMaxU, nMinV, nMaxV;
 			mmPinBounds(w, h, MM_NORTH_W * 0.5f + 2.0f, &nMinU, &nMaxU, &nMinV, &nMaxV);
 			mmPlaceRect(big * sinf(mapAngle), -big * cosf(mapAngle), 1.0f, 1e9f,
-				nMinU, nMaxU, nMinV, nMaxV, &nx, &ny);
+				w * 0.5f, h * 0.5f, nMinU, nMaxU, nMinV, nMaxV, &nx, &ny);
 		}
 		C2D_ImageTint tint;
 		C2D_PlainImageTint(&tint, MM_NORTH_COLOR, 1.0f);
@@ -1034,12 +1314,12 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 		C2D_SetTintMode(C2D_TintMult);
 		// At the centre unless the view is panned off it.
 		float px = 0.0f, py = 0.0f;
-		if (minimap_panned(m) && perArt > 0.0f) {
+		if ((minimap_panned(m) || m->afX != 0.0f || m->afY != 0.0f) && perArt > 0.0f) {
 			const float u = ((carWX - worldX) / m->span) * perArt;
 			const float v = ((worldY - carWY) / m->span) * perArt;
 			if (square)
 				mmPlaceRect(u * ca - v * sa, u * sa + v * ca, 1.0f, 1e9f,
-					pinMinU, pinMaxU, pinMinV, pinMaxV, &px, &py);
+					w * 0.5f, h * 0.5f, pinMinU, pinMaxU, pinMinV, pinMaxV, &px, &py);
 			else
 				mmPlace(u * ca - v * sa, u * sa + v * ca, 1.0f, 1e9f,
 					MM_PIN * shortAxis, 0.0f, &px, &py);

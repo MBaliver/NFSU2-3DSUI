@@ -63243,6 +63243,31 @@ static void drawWorldBottom(C2D_TextBuf buf, const Config* cfg) {
 	// Last frame's buttons answer this frame's tap, then the draw lays them
 	// out again.
 	worldHandleTap();
+	// The HUD's chips and buttons as last laid out, for the minimap's
+	// straddled markers to be cut by (minimap_set_pin_walls). The hit rects
+	// carry each target's touch padding; this takes it back off.
+	{
+		float walls[16][4];
+		int wn = 0;
+		for (int k = 0; k < g_uiHitN && wn < 16; k++) {
+			const UiHit* hh = &g_uiHit[k];
+			float px = 0.0f, pt = 0.0f, pb = 0.0f;
+			switch (hh->id) {
+			case HIT_BANK: pt = 2.0f; pb = 2.0f; break;
+			case HIT_SMS: pt = 2.0f; pb = 2.0f; break;
+			case HIT_CAMERA: px = 4.0f; pt = 2.0f; pb = 4.0f; break;
+			case HIT_ZOOM_IN: case HIT_ZOOM_OUT: px = 4.0f; pt = 2.0f; pb = 2.0f; break;
+			case HIT_RECENTER: px = 2.0f; pt = 3.0f; pb = 3.0f; break;
+			default: continue;
+			}
+			walls[wn][0] = hh->x + px;
+			walls[wn][1] = hh->y + pt;
+			walls[wn][2] = hh->x + hh->w - px;
+			walls[wn][3] = hh->y + hh->h - pb;
+			wn++;
+		}
+		minimap_set_pin_walls((const float (*)[4])walls, wn);
+	}
 	g_uiHitN = 0;
 	g_gpsMarkerNow = g_raceRun.on ? -1 : worldGpsMarker();
 
