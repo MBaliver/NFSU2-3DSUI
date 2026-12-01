@@ -10,7 +10,7 @@
   </a>
   <img src="https://img.shields.io/badge/Platform-New%203DS%20%2F%202DS%20XL-2A3038?style=for-the-badge&labelColor=14171C" alt="New 3DS Only">
   <a href="https://github.com/Octoblimp/NFSU2-3DS">
-    <img src="https://img.shields.io/badge/Upstream-Octoblimp%20v1.0.1-2A3038?style=for-the-badge&labelColor=14171C" alt="Based on Octoblimp v1.0.1">
+    <img src="https://img.shields.io/badge/Upstream-Octoblimp%20v1.0.3-2A3038?style=for-the-badge&labelColor=14171C" alt="Based on Octoblimp v1.0.3">
   </a>
   <img src="https://img.shields.io/badge/Languages-8-2A3038?style=for-the-badge&labelColor=14171C" alt="8 Languages">
   <a href="LICENSE">
@@ -44,7 +44,7 @@
 
 ---
 
-A UX/UI-focused fork of [Octoblimp/NFSU2-3DS](https://github.com/Octoblimp/NFSU2-3DS) (merged with upstream `v1.0.1`): an unofficial native homebrew port of the PC version of **Need for Speed: Underground 2** to the **New Nintendo 3DS / New 3DS XL / New 2DS XL**.
+A UX/UI-focused fork of [Octoblimp/NFSU2-3DS](https://github.com/Octoblimp/NFSU2-3DS) (merged with upstream `v1.0.3`): an unofficial native homebrew port of the PC version of **Need for Speed: Underground 2** to the **New Nintendo 3DS / New 3DS XL / New 2DS XL**.
 
 This is the **real PC game itself** — not a remake. Its engine was reverse-engineered from `SPEED2.EXE` and reimplemented in C (with the GameCube release as a console reference). It plays using data converted from **your own PC copy** of the game; **no copyrighted game data is included** in this repository or its releases.
 
