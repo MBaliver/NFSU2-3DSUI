@@ -10354,6 +10354,12 @@ typedef struct {
 	int saveAsk;
 } PostRace;
 static PostRace g_postRace;
+// PORT: the kit cards on the top screen (drawPostRaceTop()) are drawn after
+// the language table is closed, so each row's car name is kept as the
+// screen's Setup prints it: [0] Results, [1] TournResults, [2] Standings.
+static char g_prCarStr[3][POSTRACE_ROWS][40];
+// The sponsor screen's grid on the lower screen (drawUiPostRace()).
+#define SP_GRID_COLS 3
 
 // 1 for the results screen, 2 for the reward screen, 3 for the stats screen,
 // 4 and 5 for TournResults and TournStandings, 6 and 7 for the sponsor pair,
@@ -10611,6 +10617,8 @@ static bool postRaceTournText(const LangTable* lang, int scr, u32 objHash, char*
 			if (!raw)
 				return false;
 			langTextToUtf8(raw, out, cap);
+			if (r < POSTRACE_ROWS)
+				snprintf(g_prCarStr[scr - 3][r], sizeof(g_prCarStr[0][0]), "%s", out);
 			return true;
 		case 3:
 			race_print_time(row->time, 0, t);
@@ -10675,6 +10683,8 @@ static bool postRaceText(const LangTable* lang, int scr, u32 objHash, char* out,
 			if (!raw)
 				return false;
 			langTextToUtf8(raw, out, cap);
+			if (r < POSTRACE_ROWS)
+				snprintf(g_prCarStr[0][r], sizeof(g_prCarStr[0][0]), "%s", out);
 			return true;
 		default: // TIME_DATA_n, Timer::PrintToString(time, 0); a drift's "%$d" of its score
 			if (pr->drift) {
@@ -23608,21 +23618,57 @@ static bool touchTapAt(int* x, int* y);
 // question. B 0x911AB364: the stage's images white again and its pick back
 // on 1; 2 -> 1 (the list), 3 -> 2, 4 -> 3. PORT: a tap on a swatch moves
 // there, a tap on the lit one is A (the port's touch model).
+// PORT: Custom Gauges swatch grid geometry (5 cols, large touch targets).
+#define HUDPICK_GRID_COLS 5
+static float g_hudPickRect[16][4];
+static int   g_hudPickRectN;
+static bool fskLive(const MenuState* m);
+static u32  fskTouchKeys(MenuState* m, char* b, size_t cap);
+
 static void hudPickInput(const Config* cfg, MenuState* m, MenuState* dlg, u32* kDown) {
-	int dir = (*kDown & KEY_LEFT) ? -1 : (*kDown & KEY_RIGHT) ? 1 : 0;
-	bool accept = (*kDown & KEY_A) != 0;
+	if (fskLive(m))
+		*kDown |= fskTouchKeys(m, NULL, 0);
 	const int li = g_hudPick.stage - 2;
+	const int n = g_hudPick.nCol[li];
+	int dir = (*kDown & KEY_LEFT) ? -1 : (*kDown & KEY_RIGHT) ? 1 : 0;
+	if (!dir && n > HUDPICK_GRID_COLS && (*kDown & (KEY_UP | KEY_DOWN))) {
+		const int step = (*kDown & KEY_DOWN) ? HUDPICK_GRID_COLS : -HUDPICK_GRID_COLS;
+		int to = g_hudPick.cur + step;
+		if ((*kDown & KEY_DOWN) && to > n && (g_hudPick.cur - 1) / HUDPICK_GRID_COLS < (n - 1) / HUDPICK_GRID_COLS)
+			to = n;
+		if (to >= 1 && to <= n && to != g_hudPick.cur) {
+			feSoundPlay((*kDown & KEY_DOWN) ? FE_EV_DOWN : FE_EV_UP);
+			hudPickMove(to);
+		}
+	}
+	bool accept = (*kDown & KEY_A) != 0;
 	int tx = 0, ty = 0;
 	if (touchTapAt(&tx, &ty)) {
-		for (int k = 0; k < g_hudPick.nCol[li]; k++) {
-			float x, y;
-			hudPickSwatchCentre(k, g_hudPick.nCol[li], &x, &y);
-			if (fabsf((float)tx - x) <= 0.5f * HUDPICK_PITCH && fabsf((float)ty - y) <= 12.0f) {
-				if (k + 1 == g_hudPick.cur)
-					accept = true;
-				else {
-					feSoundPlay(k + 1 < g_hudPick.cur ? FE_EV_LEFT : FE_EV_RIGHT);
-					hudPickMove(k + 1);
+		if (g_hudPickRectN == n) {
+			for (int k = 0; k < n && k < 16; k++) {
+				const float* r = g_hudPickRect[k];
+				if ((float)tx >= r[0] && (float)tx <= r[0] + r[2] &&
+						(float)ty >= r[1] && (float)ty <= r[1] + r[3]) {
+					if (k + 1 == g_hudPick.cur)
+						accept = true;
+					else {
+						feSoundPlay(k + 1 < g_hudPick.cur ? FE_EV_LEFT : FE_EV_RIGHT);
+						hudPickMove(k + 1);
+					}
+					break;
+				}
+			}
+		} else {
+			for (int k = 0; k < n; k++) {
+				float x, y;
+				hudPickSwatchCentre(k, n, &x, &y);
+				if (fabsf((float)tx - x) <= 0.5f * HUDPICK_PITCH && fabsf((float)ty - y) <= 12.0f) {
+					if (k + 1 == g_hudPick.cur)
+						accept = true;
+					else {
+						feSoundPlay(k + 1 < g_hudPick.cur ? FE_EV_LEFT : FE_EV_RIGHT);
+						hudPickMove(k + 1);
+					}
 				}
 			}
 		}
@@ -30348,9 +30394,9 @@ static float bodyShopHandleY(const MenuState* m, int hw) {
 
 static void drawBodyShopParts(MenuState* m) {
 	bodyShopRefreshHeader(m);
-	drawHudPicker(m);
 	if (fskLive(m))
-		return; // the parts list's skin (drawUiBodyParts()) drew its own
+		return; // the parts list's skin (drawUiBodyParts() / drawUiHudPicker()) drew its own
+	drawHudPicker(m);
 	const BodyShopCat* c = bodyShopCurrent(m);
 	if (!c || !g_bodyShop.browsing || m->bsMiniWidget < 0)
 		return;
@@ -31314,6 +31360,10 @@ static bool drawUiHelp(const MenuState* m);
 static bool drawUiWorldMap(const MenuState* m);
 static bool drawUiMailbox(const MenuState* m);
 static bool drawUiSmsReader(const MenuState* m);
+static bool drawUiCribSponsors(const MenuState* m);
+static bool drawUiMagBottom(const MenuState* m);
+static bool drawUiHudPicker(const MenuState* m);
+static bool drawUiShoot(const MenuState* m);
 static void drawMenu(const MenuState* m, int animFrame) {
 	const u64 now = osGetTime();
 	// A U2-UI skin is live for the frame it draws in: this menu's last one
@@ -31341,7 +31391,15 @@ static void drawMenu(const MenuState* m, int animFrame) {
 	// master's skin, so the page's own draw is skipped while it is live).
 	if (skinOk && m->isFeDialog && g_feDialog.up && g_feHelpUp && drawUiHelp(m))
 		return;
+	if (skinOk && m->isBodyShop && hudListUp(m) && g_hudPick.stage >= 2 && drawUiHudPicker(m))
+		return;
 	if (skinOk && m->isBodyShop && drawUiBodyParts(m))
+		return;
+	if (skinOk && m->isPostSponsor && m->navBottom && drawUiCribSponsors(m))
+		return;
+	if (skinOk && (m->isMagView || m->isMagReward) && m->drawingBottom && drawUiMagBottom(m))
+		return;
+	if (skinOk && m->isShoot && m->drawingBottom && drawUiShoot(m))
 		return;
 	if (skinOk && m->isIconScroller && drawUiIconGrid(m))
 		return;
@@ -39647,11 +39705,13 @@ static void worldOpenStyle(const Config* cfg) {
 // The bottom-screen box the preview is fitted into: the room between the
 // category bar's "Custom Gauges" label (y ~72) and the part's name and
 // price row (y ~205), right of the list's scroll bar (x ~34).
+// PORT: Custom Gauges live preview on the top screen (400x240) inside a kit
+// card, while the touch screen handles style list and colour swatches.
 #define HUDPREV_X0 44.0f
-#define HUDPREV_Y0 82.0f
-#define HUDPREV_X1 300.0f
-#define HUDPREV_Y1 196.0f
-#define HUDPREV_PICK_Y1 168.0f   // while the swatches are up, under it (HUDPICK_CY)
+#define HUDPREV_Y0 30.0f
+#define HUDPREV_X1 356.0f
+#define HUDPREV_Y1 210.0f
+#define HUDPREV_PICK_Y1 210.0f
 static void hudPreviewSync(const Config* cfg, const MenuState* m, bool drawNow) {
 	const BodyShopCat* c = m && m->isBodyShop ? bodyShopCurrent(m) : NULL;
 	const bool up = c && m && hudListUp(m) && g_bodyShop.sel >= 0 && g_bodyShop.sel < c->count;
@@ -39704,7 +39764,7 @@ static void hudPreviewSync(const Config* cfg, const MenuState* m, bool drawNow) 
 	if (!hud_gauge_rect(g_hudPick.hud, &x0, &y0, &x1, &y1) || x1 <= x0 || y1 <= y0)
 		return;
 	const float bx0 = HUDPREV_X0, by0 = HUDPREV_Y0, bx1 = HUDPREV_X1;
-	const float by1 = g_hudPick.stage >= 2 ? HUDPREV_PICK_Y1 : HUDPREV_Y1;
+	const float by1 = HUDPREV_Y1;
 	float s = (bx1 - bx0) / (x1 - x0);
 	if ((by1 - by0) / (y1 - y0) < s)
 		s = (by1 - by0) / (y1 - y0);
@@ -45298,6 +45358,7 @@ static void postRaceBuild(RaceRun* rr) {
 	const EventRec* ev = rr->ev;
 	const int keep = pr->lastButton;
 	memset(pr, 0, sizeof(*pr));
+	memset(g_prCarStr, 0, sizeof(g_prCarStr));
 	pr->lastButton = keep;
 	pr->playerRow = -1;
 	const int t = rr->track;
@@ -45698,6 +45759,55 @@ static const char* postRaceSkip(void) {
 	return g_lanRaceOn ? LAN_AFTER_RACE_SCREEN : qr ? QR_AFTER_RACE_SCREEN : NULL;
 }
 
+// PORT (debug tools, `dbg postrace`): a won single race's list without the
+// race -- four drivers, the reward, and the sponsor pair with the stage's
+// sponsors (stage 2's below it) -- so the screens can be looked at right
+// after a build. The list stops at the sponsor screen: PostRaceMenu's ways
+// out finish an event, and there is none.
+static void postRaceFake(void) {
+	PostRace* pr = &g_postRace;
+	const int keep = pr->lastButton;
+	memset(pr, 0, sizeof(*pr));
+	memset(g_prCarStr, 0, sizeof(g_prCarStr));
+	pr->lastButton = keep;
+	static const char* const kName[4] = { NULL, "Darren", "Wayne", "Liz" };
+	static const s32 kTime[4] = { 342880, 701000, 925000, 1082000 };
+	for (int r = 0; r < 4; r++) {
+		PostRaceRow* row = &pr->rows[r];
+		snprintf(row->name, sizeof(row->name), "%s", kName[r] ? kName[r] : gProfile.name);
+		row->time = kTime[r];
+		row->player = r == 0;
+		row->place = r + 1;
+	}
+	pr->rowCount = 4;
+	pr->playerRow = 0;
+	pr->won = true;
+	pr->purse = 350;
+	pr->points = 300;
+	pr->screens[pr->count++] = POSTRACE_RESULTS_FNG;
+	pr->screens[pr->count++] = POSTRACE_REWARD_FNG;
+	const StageRec* sd = eventdb_stage(&g_shops, g_careerStage < 2 ? 2 : g_careerStage);
+	for (int i = 0; sd && i < sd->sponsorCount && i < EVENTDB_STAGE_SPONSORS; i++) {
+		const SponsorRec* sp = eventdb_sponsor_by_hash(&g_shops, sd->sponsorHash[i]);
+		if (!sp)
+			continue;
+		const int k = pr->spCount++;
+		snprintf(pr->spKey[k], sizeof(pr->spKey[k]), "%s", sp->name);
+		pr->spHash[k] = sp->nameHash;
+		pr->spBonus[k] = sp->bonus;
+		pr->spPurse[k] = sp->purse;
+	}
+	if (pr->spCount > 0) {
+		pr->spUrlPurse = eventdb_url_purse(&g_shops, g_careerStage < 2 ? 2 : g_careerStage);
+		pr->screens[pr->count++] = POSTRACE_SPONSOR_POPUP_FNG;
+		pr->screens[pr->count++] = POSTRACE_SPONSORS_FNG;
+	}
+	pr->pending = true;
+	char b[96];
+	snprintf(b, sizeof(b), "post race: debug list -- %d screen(s), %d sponsor(s)", pr->count, pr->spCount);
+	dlog(b);
+}
+
 // PostRaceMenu::NotificationMessage's dialog answers (0x800F2D3C), and the
 // texts its Reacts put in the confirms.
 #define PRMSG_EXPLORE_ABANDON 0x451E768Eu // QuitRaceToFreeRoam
@@ -45986,8 +46096,9 @@ static bool postRaceInput(const Config* cfg, MenuState* menu, MenuState* dlg, u3
 
 // uiSponsorsMain on the pad. LEFT and RIGHT move the strip (the world loop's
 // IconScroller handling), and a new sponsor is RefreshHeader's; UP and DOWN
-// are the CTextScroller's; Back (0x911AB364) plays FORWARD on the event
-// handler and steps back as it ends -- here at once. A is SponsorOption::React
+// were the CTextScroller's (the port: the grid's rows); Back (0x911AB364)
+// plays FORWARD on the event handler and steps back as it ends -- here at
+// once. A is SponsorOption::React
 // (0x80309B00): only while the stage has no sponsor, ShowTwoButtons on
 // IG_GenericDialog_SMALL -- Yes, No, posting PSPMSG_YES / PSPMSG_NO, Back
 // posting No -- with "Want to sign on with %s?" of the sponsor's name.
@@ -45996,10 +46107,21 @@ static bool postRaceSponsorInput(const Config* cfg, MenuState* menu, MenuState* 
 	PostRace* pr = &g_postRace;
 	if (menu->selected != menu->pspAt)
 		postRaceSponsorShow(menu, true);
-	if (kDown & KEY_UP)
-		postRaceSponsorScroll(menu, -1);
-	else if (kDown & KEY_DOWN)
-		postRaceSponsorScroll(menu, +1);
+	// PORT: UP / DOWN move between the lower grid's rows (the top card fits
+	// the terms whole, so they no longer scroll): the same column, or the
+	// last sponsor where the short row has none there.
+	if ((kDown & (KEY_UP | KEY_DOWN)) && menu->selected >= 0 && menu->itemCount > SP_GRID_COLS) {
+		const int n = menu->itemCount, cur = menu->selected;
+		int to = cur + ((kDown & KEY_DOWN) ? SP_GRID_COLS : -SP_GRID_COLS);
+		if ((kDown & KEY_DOWN) && to >= n && cur / SP_GRID_COLS < (n - 1) / SP_GRID_COLS)
+			to = n - 1;
+		if (to >= 0 && to < n && to != cur) {
+			menu->selected = to;
+			feNoteLastButton(menu);
+			feSoundPlay((kDown & KEY_DOWN) ? FE_EV_DOWN : FE_EV_UP);
+			postRaceSponsorShow(menu, true);
+		}
+	}
 	if (kDown & KEY_B) {
 		if (!postRaceStep(cfg, menu, -1)) {
 			*leaveTo = postRaceSkip();
@@ -47810,10 +47932,20 @@ static void cribSponsorsInput(MenuState* m, u32* kDown) {
 		return;
 	if (m->selected != m->pspAt)
 		postRaceSponsorShow(m, true);
-	if (*kDown & KEY_UP)
-		postRaceSponsorScroll(m, -1);
-	else if (*kDown & KEY_DOWN)
-		postRaceSponsorScroll(m, +1);
+	// PORT: UP / DOWN step rows in the lower 3x2 grid (the top card fits the
+	// whole contract with no scroll); DOWN into a short row clamps to the last.
+	if ((*kDown & (KEY_UP | KEY_DOWN)) && m->selected >= 0 && m->itemCount > SP_GRID_COLS) {
+		const int n = m->itemCount, cur = m->selected;
+		int to = cur + ((*kDown & KEY_DOWN) ? SP_GRID_COLS : -SP_GRID_COLS);
+		if ((*kDown & KEY_DOWN) && to >= n && cur / SP_GRID_COLS < (n - 1) / SP_GRID_COLS)
+			to = n - 1;
+		if (to >= 0 && to < n && to != cur) {
+			m->selected = to;
+			feNoteLastButton(m);
+			feSoundPlay((*kDown & KEY_DOWN) ? FE_EV_DOWN : FE_EV_UP);
+			postRaceSponsorShow(m, true);
+		}
+	}
 	*kDown &= ~(u32)(KEY_UP | KEY_DOWN | KEY_A);
 }
 
@@ -49304,7 +49436,9 @@ static void magViewInput(MenuState* m, u32* kDown, bool afterSound) {
 		}
 		return;
 	}
-	if (touchTapped() &&
+	if (fskLive(m)) {
+		*kDown |= fskTouchKeys(m, NULL, 0);
+	} else if (touchTapped() &&
 			(menuTouchHitsWidget(m, g_magView.button_w, MAGREWARD_TOUCH_MIN_PX, g_touch.x, g_touch.y) ||
 			 menuTouchHitsWidget(m, g_magView.label_w, MAGREWARD_TOUCH_MIN_PX, g_touch.x, g_touch.y)))
 		*kDown |= KEY_B;
@@ -49349,7 +49483,9 @@ static void magRewardInput(const Config* cfg, MenuState* m, MenuState* dlg, u32*
 	}
 	if (g_feDialog.up)
 		return;
-	const bool tap = touchTapped() &&
+	if (fskLive(m))
+		*kDown |= fskTouchKeys(m, NULL, 0);
+	const bool tap = !fskLive(m) && touchTapped() &&
 		(menuTouchHitsWidget(m, r->button_w, MAGREWARD_TOUCH_MIN_PX, g_touch.x, g_touch.y) ||
 		 menuTouchHitsWidget(m, r->label_w, MAGREWARD_TOUCH_MIN_PX, g_touch.x, g_touch.y));
 	if ((*kDown & KEY_A) || tap) {
@@ -49659,6 +49795,9 @@ static void shootRunButton(const Config* cfg, MenuState* m, int k) {
 // goes on the lower panel with the shoot's buttons, where its own take a tap.
 // MagazineViewer's mode is the showcase's type here: in the world nothing
 // sets it (shootOpen()), so the DVD question is for a type 2 showcase.
+// PORT: Photo Shoot lower-screen button rects when drawUiShoot() is live.
+static float g_shootBtnRect[SHOOT_BUTTONS][4];
+
 static bool shootInput(const Config* cfg, MenuState* m, MenuState* dlg, u32 kDown, u32 kHeld,
 		float dt, u32 dlgMsg) {
 	char b[128];
@@ -49667,7 +49806,13 @@ static bool shootInput(const Config* cfg, MenuState* m, MenuState* dlg, u32 kDow
 		int run = (kDown & KEY_A) ? g_shoot.current : -1;
 		if (run < 0 && touchTapped()) {
 			for (int k = 0; k < SHOOT_BUTTONS; k++) {
-				if (!shootButtonHit(m, k))
+				const bool hit = fskLive(m)
+					? ((float)g_touch.x >= g_shootBtnRect[k][0] &&
+					   (float)g_touch.x <= g_shootBtnRect[k][0] + g_shootBtnRect[k][2] &&
+					   (float)g_touch.y >= g_shootBtnRect[k][1] &&
+					   (float)g_touch.y <= g_shootBtnRect[k][1] + g_shootBtnRect[k][3])
+					: shootButtonHit(m, k);
+				if (!hit)
 					continue;
 				if (k == g_shoot.current) {
 					run = k;
@@ -49700,6 +49845,8 @@ static bool shootInput(const Config* cfg, MenuState* m, MenuState* dlg, u32 kDow
 	}
 	case SHOOT_CONTROL:
 	case SHOOT_SHOWOFF: {
+		if (fskLive(m))
+			kDown |= fskTouchKeys(m, NULL, 0);
 		const u32 back = KEY_START | (g_shoot.mode == SHOOT_SHOWOFF ? KEY_B : 0);
 		if (kDown & back) {
 			feSoundPlay(FE_EV_BACK);
@@ -49740,7 +49887,9 @@ static bool shootInput(const Config* cfg, MenuState* m, MenuState* dlg, u32 kDow
 		}
 		if (g_feDialog.up)
 			return false;
-		const bool tap = touchTapped();
+		if (fskLive(m))
+			kDown |= fskTouchKeys(m, NULL, 0);
+		const bool tap = !fskLive(m) && touchTapped();
 		if ((kDown & KEY_A) || (tap && shootLegendHit(m, 2))) {
 			feSoundPlay(FE_EV_ACCEPT);
 			const ShowcaseRec* sc = g_shoot.sc;
@@ -59783,7 +59932,8 @@ static bool drawUiBodyParts(const MenuState* m) {
 	static int s_top = 0;
 	if (!buf)
 		buf = C2D_TextBufNew(3072);
-	if (!buf || !g_uiFont || !m->isBodyShop || !m->navBottom || !g_bodyShop.browsing || hudListUp(m))
+	if (!buf || !g_uiFont || !m->isBodyShop || !m->navBottom || !g_bodyShop.browsing ||
+			(hudListUp(m) && g_hudPick.stage >= 2))
 		return false;
 	const BodyShopCat* c = bodyShopCurrent(m);
 	if (!c || c->count <= 0)
@@ -61404,14 +61554,15 @@ static bool drawUiHelp(const MenuState* m) {
 // Not the Debug Menu (#448), the main menu's page of Dbg* settings.
 typedef enum {
 	DT_RACE, DT_SHOP, DT_SHOWCASE, DT_CHALLENGE, DT_FAILED, DT_UNIQUES, DT_GPS, DT_GPSINFO,
-	DT_HELP, DT_N
+	DT_HELP, DT_POSTRACE, DT_N
 } DtItem;
 static const char* const kDtId[DT_N] = {
 	"race", "shop", "showcase", "challenge", "failed", "uniques", "gps", "gpsinfo", "help",
+	"postrace",
 };
 static const char* const kDtName[DT_N] = {
 	"Race offer", "Shop entry", "Showcase offer", "World challenge", "Challenge failed",
-	"Uniques shop", "GPS to a race", "GPS readout", "Screen help",
+	"Uniques shop", "GPS to a race", "GPS readout", "Screen help", "Post-race screens",
 };
 // What each one does, on the menu's foot for the selected row.
 static const char* const kDtWhat[DT_N] = {
@@ -61424,6 +61575,7 @@ static const char* const kDtWhat[DT_N] = {
 	"Car onto the nearest road, GPS to the next race start",
 	"Show the GPS's straight and route distances",
 	"Open this screen's help (ZL)",
+	"A won race's screens, no race (ends at Sponsor)",
 };
 #define DT_VIS 6   // rows the panel shows; more scroll
 static struct {
@@ -61613,6 +61765,8 @@ static bool dtAvailable(DtItem k) {
 		return g_dt.world && (dtMarkerCount(k) > 0 || dtPreviewCount(k) > 0);
 	case DT_GPSINFO:
 		return g_dt.world;
+	case DT_POSTRACE:
+		return g_dt.world && !g_raceRun.on && !g_postRace.up && !g_postRace.pending;
 	case DT_HELP:
 		return g_dt.fe && g_dt.screen && feHelpHash(g_dt.screen) != 0 && !g_feDialog.up;
 	default:
@@ -61630,6 +61784,9 @@ static void dtValue(DtItem k, char* out, size_t cap) {
 		return;
 	case DT_FAILED:
 		snprintf(out, cap, "%s", g_dt.world ? "preview" : "--");
+		return;
+	case DT_POSTRACE:
+		snprintf(out, cap, "%s", dtAvailable(k) ? "open" : "--");
 		return;
 	default: {
 		if (g_dt.world && dtPreviews(k)) {
@@ -61669,6 +61826,10 @@ static bool dtRun(DtItem k) {
 		devcmd_press(KEY_ZL, 4);
 		snprintf(b, sizeof(b), "help: ZL on %s", g_dt.screen);
 		dtNote(b);
+		return true;
+	case DT_POSTRACE:
+		postRaceFake();
+		dtNote("Post-race screens: a fake win's list");
 		return true;
 	default:
 		break;
@@ -61765,6 +61926,8 @@ static void dbgToolsTick(bool world, bool fe, const char* screen) {
 	if (world)
 		for (int k = DT_RACE; k <= DT_GPSINFO; k++)
 			g_dt.rows[g_dt.rowN++] = (DtItem)k;
+	if (world)
+		g_dt.rows[g_dt.rowN++] = DT_POSTRACE;
 	if (fe)
 		g_dt.rows[g_dt.rowN++] = DT_HELP;
 	if (g_dt.sel >= g_dt.rowN)
@@ -62486,42 +62649,46 @@ static void drawUiPostRace(MenuState* m) {
 			y += rh + rg;
 		}
 	} else if (scr == 7) {
-		// The sponsors as rows (two columns past three), the picked one
-		// highlighted; the signed one tagged in words, not colour alone.
+		// The sponsors on offer (five at most, EVENTDB_STAGE_SPONSORS) as a
+		// grid of three: logo over name. LEFT / RIGHT walk them in reading
+		// order (retail's IconScroller), UP / DOWN change rows
+		// (postRaceSponsorInput()); the picked one's contract is the top
+		// card. A tap picks, a tap on the picked one signs.
 		const int n = pr->spCount < EVENTDB_STAGE_SPONSORS ? pr->spCount : EVENTDB_STAGE_SPONSORS;
 		const u32 chosen = careerChosenSponsor();
-		const int cols = n > 3 ? 2 : 1;
-		const float rh = 36.0f, rg = 6.0f, cg = 8.0f;
-		const float rw = (W - 2.0f * mx - cg * (float)(cols - 1)) / (float)cols;
-		const char* signedWord = portstr(PS_PR_SIGNED);
-		const float tagW = uiMeasure(buf, signedWord, UI_LABEL_PX) + 8.0f;
-		for (int i = 0; i < n; i++) {
+		const int cols = SP_GRID_COLS;
+		const float gap = 8.0f, th = 62.0f;
+		const float tw = (W - 2.0f * mx - gap * (float)(cols - 1)) / (float)cols;
+		for (int i = 0; i < n && i < m->itemCount; i++) {
 			const int r = i / cols, c = i % cols;
-			const float x = mx + (float)c * (rw + cg), y = top + 8.0f + (float)r * (rh + rg);
-			const bool sel = i == m->selected, isSigned = chosen != 0 && chosen == pr->spHash[i];
-			uiRowBar(x, y, rw, rh, sel);
-			uiText(buf, pr->spName[i], 16.0f, x + 10.0f, y + rh * 0.5f, 0, sel ? UI_ACCENT : UI_WHITE,
-				rw - 20.0f - (isSigned ? tagW : 0.0f));
+			// A short last row sits centred under the full one.
+			const int inRow = (r + 1) * cols <= n ? cols : n - r * cols;
+			const float rowX = mx + (float)(cols - inRow) * (tw + gap) * 0.5f;
+			const float x = rowX + (float)c * (tw + gap), y = top + 10.0f + (float)r * (th + gap);
+			const bool sel = i == m->selected;
+			const bool isSigned = chosen != 0 && chosen == pr->spHash[i];
+			uiRowBar(x, y, tw, th, sel);
+			const C2D_Image logo = m->itemIcons[i];
+			if (logo.tex && logo.subtex && logo.subtex->width && logo.subtex->height) {
+				const float bw = tw - 16.0f, bh = 30.0f;
+				const float k = fminf(bw / (float)logo.subtex->width, bh / (float)logo.subtex->height);
+				const float lw = (float)logo.subtex->width * k, lh = (float)logo.subtex->height * k;
+				C2D_ImageTint dim;
+				if (!sel)
+					C2D_AlphaImageTint(&dim, 0.6f);
+				C2D_DrawImageAt(logo, x + (tw - lw) * 0.5f, y + 5.0f + (bh - lh) * 0.5f, UI_Z + 0.02f,
+					sel ? NULL : &dim, k, k);
+			}
+			const char* name = m->dynLabels[i][0] ? m->dynLabels[i] : pr->spKey[i];
 			if (isSigned)
-				uiLabel(buf, signedWord, x + rw - 8.0f, y + rh * 0.5f, 2, UI_ACCENT);
-			// Another row: pick it (its terms come up on the top screen); the
-			// picked one: A, Sign.
-			prHit(x - 2.0f, y - rg * 0.5f, rw + 4.0f, rh + rg, chosen ? 0u : KEY_A, i, true);
+				uiLabel(buf, portstr_caps(PS_PR_SIGNED), x + tw * 0.5f, y + th - 13.0f, 1, UI_ACCENT);
+			else
+				uiText(buf, name, 13.0f, x + tw * 0.5f, y + th - 13.0f, 1, sel ? UI_ACCENT : UI_WHITE,
+					tw - 8.0f);
+			prHit(x - gap * 0.5f, y - gap * 0.5f, tw + gap, th + gap, chosen ? 0u : KEY_A, i, true);
 		}
 		const float ah = 44.0f, ay = H - 10.0f - ah;
 		float ax = mx;
-		if (m->pspLines > PSP_TERMS_LINES) {
-			// The terms' CTextScroller, UP / DOWN.
-			const float bw = 48.0f;
-			uiLabel(buf, portstr(PS_PR_TERMS), ax + bw + 4.0f, ay - 9.0f, 1, UI_DIM);
-			uiPill(ax, ay, bw, ah, false, UI_Z + 0.015f);
-			uiArrow(ax + bw * 0.5f, ay + ah * 0.5f, -(float)M_PI * 0.5f, 7.0f, UI_WHITE);
-			prHit(ax - 3.0f, ay - 4.0f, bw + 6.0f, ah + 8.0f, KEY_UP, -1, false);
-			uiPill(ax + bw + 8.0f, ay, bw, ah, false, UI_Z + 0.015f);
-			uiArrow(ax + bw * 1.5f + 8.0f, ay + ah * 0.5f, (float)M_PI * 0.5f, 7.0f, UI_WHITE);
-			prHit(ax + bw + 5.0f, ay - 4.0f, bw + 6.0f, ah + 8.0f, KEY_DOWN, -1, false);
-			ax += 2.0f * bw + 8.0f + 12.0f;
-		}
 		// Sign, only while the stage has no sponsor (SponsorOption::React).
 		if (!chosen && n > 0) {
 			prPill(buf, ax, ay, W - mx - ax, ah, 'A', portstr(PS_PR_SIGN), true);
@@ -62853,6 +63020,638 @@ static void drawPostRaceSummaryTop(void) {
 			i == 0 && place == 1 ? UI_ACCENT : UI_WHITE, 0.0f);
 		uiText(buf, label[i], 14.0f, px + 14.0f, cy, 0, UI_DIM, pw - 40.0f - vw);
 	}
+}
+
+// PORT: every post-race screen's top in the kit, as the menu's and the stats'
+// are -- the FNGs' boxes put small text on dark glass and said things twice.
+// The card's frame: a UI_DEEP box centred on the top screen, its title in
+// lime over a hairline. Returns the box's left and top in *px, *py.
+static void prCardFrame(C2D_TextBuf buf, const char* title, float pw, float ph, float* px, float* py) {
+	*px = floorf((SCREEN_TOP_W - pw) * 0.5f);
+	*py = floorf((SCREEN_TOP_H - ph) * 0.5f);
+	uiRoundRect(*px, *py, pw, ph, 6.0f, UI_Z, UI_DEEP);
+	uiRing(*px, *py, pw, ph, 6.0f, 1.0f, UI_Z + 0.005f, UI_RIM);
+	uiText(buf, title, 18.0f, *px + 14.0f, *py + 21.0f, 0, UI_ACCENT, pw - 28.0f);
+	C2D_DrawRectSolid(*px + 10.0f, *py + 38.0f, UI_Z + 0.01f, pw - 20.0f, 1.0f, C2D_Color32(255, 255, 255, 36));
+}
+
+// Results, TournResults and Standings: one row a driver -- the place, the
+// name with the car under it, the time (a drift's score) and, in a
+// tournament, the points. The player's row is lit.
+static void drawPostRaceTableTop(C2D_TextBuf buf, int scr) {
+	const PostRace* pr = &g_postRace;
+	const bool tourn = scr == 4 || scr == 5;
+	const PostRaceRow* rows = tourn ? pr->tourn[scr - 4] : pr->rows;
+	const int n = (tourn ? pr->tournCount : pr->rowCount) < POSTRACE_ROWS
+		? (tourn ? pr->tournCount : pr->rowCount) : POSTRACE_ROWS;
+	const int ci = tourn ? scr - 3 : 0;
+	const float pw = 372.0f, rowH = n > 5 ? 30.0f : 32.0f;
+	const float ph = 44.0f + (float)n * rowH + 6.0f;
+	float px, py;
+	prCardFrame(buf, portstr(scr == 5 ? PS_PR_STANDINGS : PS_PR_RACE_RESULTS), pw, ph, &px, &py);
+	const float placeX = px + 14.0f, nameX = px + 56.0f, right = px + pw - 14.0f;
+	const float ptsW = tourn ? 54.0f : 0.0f;
+	for (int r = 0; r < n; r++) {
+		const PostRaceRow* row = &rows[r];
+		const float y = py + 44.0f + (float)r * rowH, cy = y + rowH * 0.5f;
+		const u32 ink = row->player ? UI_ACCENT : UI_WHITE;
+		if (row->player)
+			uiRoundRect(px + 6.0f, y + 1.0f, pw - 12.0f, rowH - 2.0f, 3.0f, UI_Z + 0.008f,
+				C2D_Color32(255, 255, 255, 26));
+		const int place = scr == 4 ? row->place : r + 1;
+		char pl[16];
+		snprintf(pl, sizeof(pl), "%d%s", place, uiOrdinal(place));
+		uiText(buf, pl, 16.0f, placeX, cy, 0, ink, 0.0f);
+		// The right-hand figures: the points (a tournament's) at the edge,
+		// the time (or score) before them; Standings has the total only.
+		char val[24] = "";
+		if (scr != 5) {
+			if (pr->drift)
+				formatCashGrouped((unsigned)row->score, val, sizeof(val));
+			else if (row->disconnected)
+				snprintf(val, sizeof(val), "--");
+			else if (row->time > 0)
+				race_print_time(row->time, 0, val);
+			else
+				snprintf(val, sizeof(val), "--:--.--");
+		}
+		float vw = 0.0f;
+		if (tourn) {
+			char pts[16];
+			snprintf(pts, sizeof(pts), "%d", row->points);
+			uiText(buf, pts, 16.0f, right, cy, 2, ink, 0.0f);
+		}
+		if (val[0])
+			vw = uiText(buf, val, 15.0f, right - ptsW, cy, 2, ink, 0.0f);
+		const float nameW = right - ptsW - vw - 12.0f - nameX;
+		const char* car = g_prCarStr[ci][r];
+		if (car[0] && rowH >= 30.0f) {
+			uiText(buf, row->name, 15.0f, nameX, cy - 6.5f, 0, ink, nameW);
+			uiText(buf, car, 12.0f, nameX, cy + 8.0f, 0, UI_DIM, nameW);
+		} else {
+			uiText(buf, row->name, 15.0f, nameX, cy, 0, ink, nameW);
+		}
+	}
+	if (tourn)
+		uiLabel(buf, portstr_caps(PS_PR_POINTS), right, py + 21.0f, 2, UI_DIM);
+}
+
+// The reward: the reputation and the cash the race won, big.
+static void drawPostRaceRewardTop(C2D_TextBuf buf) {
+	const PostRace* pr = &g_postRace;
+	const float pw = 300.0f, rowH = 40.0f, ph = 44.0f + 2.0f * rowH + 8.0f;
+	float px, py;
+	prCardFrame(buf, portstr(PS_PR_RACE_REWARD), pw, ph, &px, &py);
+	char v[2][24], cash[20];
+	snprintf(v[0], sizeof(v[0]), "+%d", pr->points);
+	formatCashGrouped((unsigned)pr->purse, cash, sizeof(cash));
+	snprintf(v[1], sizeof(v[1]), "$%s", cash);
+	const char* lab[2] = { portstr(PS_PR_REP_WON), portstr(PS_PR_BANK_WON) };
+	for (int i = 0; i < 2; i++) {
+		const float cy = py + 44.0f + rowH * ((float)i + 0.5f);
+		const float vw = uiText(buf, v[i], 20.0f, px + pw - 16.0f, cy, 2, UI_ACCENT, 0.0f);
+		uiText(buf, lab[i], 15.0f, px + 16.0f, cy, 0, UI_WHITE, pw - 48.0f - vw);
+	}
+}
+
+// uiSponsorPopup: the call to pick one, the card's one line. Who is on offer
+// is the next screen's row of logos.
+static void drawPostRaceSponsorPopupTop(C2D_TextBuf buf) {
+	const float pw = 320.0f, ph = 44.0f + 52.0f;
+	float px, py;
+	prCardFrame(buf, portstr(PS_PR_SPONSOR), pw, ph, &px, &py);
+	uiText(buf, portstr(PS_PR_SELECT_A_SPONSOR), 22.0f, px + pw * 0.5f, py + 44.0f + 26.0f, 1,
+		UI_WHITE, pw - 28.0f);
+}
+
+// The sponsor card's contract as it lays it out: split at its breaks, empty
+// lines dropped, a line ending in ':' (or " :") joined to the next as its
+// heading (headLen its length), each paragraph wrapped at `w`. Returns the
+// line count.
+#define SP_PARAS 8
+typedef struct {
+	char para[SP_PARAS][384];
+	int headLen[SP_PARAS];
+	char wrapped[SP_PARAS][768];
+	int lines[SP_PARAS];
+	int np;
+} SpTerms;
+static int spTermsWrap(const char* src, float px, float w, SpTerms* t) {
+	// Its own buffer, cleared a paragraph at a time: uiWrap() parses every
+	// candidate line it measures.
+	static C2D_TextBuf wb = NULL;
+	if (!wb)
+		wb = C2D_TextBufNew(4096);
+	t->np = 0;
+	const char* c = src;
+	char line[384];
+	bool pendingHead = false;
+	while (*c && t->np < SP_PARAS) {
+		const char* e = strchr(c, '\n');
+		const size_t len = e ? (size_t)(e - c) : strlen(c);
+		snprintf(line, sizeof(line), "%.*s", (int)len, c);
+		c += len + (e ? 1 : 0);
+		size_t L = strlen(line);
+		while (L > 0 && line[L - 1] == ' ')
+			line[--L] = '\0';
+		if (!L)
+			continue;
+		char* pp = t->para[t->np];
+		if (pendingHead) {
+			const size_t have = strlen(pp);
+			snprintf(pp + have, sizeof(t->para[0]) - have, " %s", line);
+			pendingHead = false;
+			t->np++;
+			continue;
+		}
+		snprintf(pp, sizeof(t->para[0]), "%s", line);
+		t->headLen[t->np] = 0;
+		if (line[L - 1] == ':' && L < 48 && *c) {
+			t->headLen[t->np] = (int)L;
+			pendingHead = true;
+		} else {
+			t->np++;
+		}
+	}
+	if (pendingHead && t->np < SP_PARAS)
+		t->np++;
+	int total = 0;
+	for (int p = 0; p < t->np; p++) {
+		C2D_TextBufClear(wb);
+		t->lines[p] = wb ? uiWrap(wb, t->para[p], px, w, t->wrapped[p], sizeof(t->wrapped[0])) : 0;
+		total += t->lines[p];
+	}
+	return total;
+}
+
+// A retail section title without its FNG number: "3. REQUIRED RACES".
+static const char* spSectionTitle(PortStr id) {
+	const char* t = portstr_caps(id);
+	if (t[0] >= '0' && t[0] <= '9' && t[1] == '.')
+		t += 2;
+	while (*t == ' ')
+		t++;
+	return t;
+}
+
+// Sponsor k's contract as the card prints it: its required races as the
+// first clause ("REQUIRED RACES: 3 Circuit Races"), then SPONSOR_DETAILS.
+static void spContract(int k, char* out, size_t cap) {
+	const PostRace* pr = &g_postRace;
+	char info[128];
+	snprintf(info, sizeof(info), "%s", pr->spInfo[k]);
+	// The INFO string may hold breaks ("^1 Drift Race^1 Street X Race").
+	char* ib = info;
+	while (*ib == '\n' || *ib == ' ')
+		ib++;
+	memmove(info, ib, strlen(ib) + 1);
+	for (size_t L = strlen(info); L > 0 && (info[L - 1] == '\n' || info[L - 1] == ' '); L--)
+		info[L - 1] = '\0';
+	char joined[160];
+	size_t o = 0;
+	for (const char* c = info; *c && o + 3 < sizeof(joined); c++) {
+		if (*c == '\n') {
+			joined[o++] = ',';
+			joined[o++] = ' ';
+		} else {
+			joined[o++] = *c;
+		}
+	}
+	joined[o] = '\0';
+	if (joined[0])
+		snprintf(out, cap, "%s:\n%s\n%s", spSectionTitle(PS_PR_REQUIRED_RACES), joined, pr->spTerms[k]);
+	else
+		snprintf(out, cap, "%s", pr->spTerms[k]);
+}
+
+// uiSponsorsMain: the contract of the sponsor the lower grid has picked --
+// the lower screen names it (and says Signed), so the card does not: the
+// money in columns,
+// then the whole contract, its required races first. Nothing on the top
+// screen scrolls (the user, 2026-11-27): each clause's heading ("DEAL
+// TERMS:") runs into its first line, in lime, the blank lines between them
+// go, and the card is as tall as the longest contract on offer, so it holds
+// still while the grid is walked.
+static void drawPostRaceSponsorTop(C2D_TextBuf buf, const MenuState* m) {
+	const PostRace* pr = &g_postRace;
+	const int s = m->selected;
+	if (s < 0 || s >= pr->spCount || s >= m->itemCount)
+		return;
+	const float W = SCREEN_TOP_W, H = SCREEN_TOP_H, pw = W - 16.0f, px = 8.0f;
+	const float bodyPx = 14.0f, textW = pw - 28.0f;
+	static SpTerms st;
+	static char contract[600];
+	static u32 s_listKey;
+	static int s_maxLines;
+	static int s_cachedSel = -1, s_cachedTotal = 0;
+	u32 key = (u32)pr->spCount;
+	for (int k = 0; k < pr->spCount; k++)
+		key = key * 31u + pr->spHash[k];
+	if (key != s_listKey) {
+		s_listKey = key;
+		s_maxLines = 0;
+		s_cachedSel = -1;
+		for (int k = 0; k < pr->spCount; k++) {
+			spContract(k, contract, sizeof(contract));
+			const int nl = spTermsWrap(contract, bodyPx, textW, &st);
+			if (nl > s_maxLines)
+				s_maxLines = nl;
+		}
+	}
+	if (s_cachedSel != s) {
+		s_cachedSel = s;
+		spContract(s, contract, sizeof(contract));
+		s_cachedTotal = spTermsWrap(contract, bodyPx, textW, &st);
+	}
+	const int total = s_cachedTotal;
+	const int np = st.np;
+
+	// The money: label over value, side by side (Each URL Victory only when
+	// it pays). A label too long for its column (Dutch's "PRIJZENGELD
+	// SPONSORRACE") breaks onto a second line, and every value drops with it.
+	const char* lab[3];
+	char val[3][24], t[20];
+	int n = 0;
+	lab[n] = portstr_caps(PS_PR_SIGNING_BONUS);
+	formatCashGrouped((unsigned)pr->spBonus[s], t, sizeof(t));
+	snprintf(val[n++], sizeof(val[0]), "$%s", t);
+	lab[n] = portstr_caps(PS_PR_SPONSOR_PURSE);
+	formatCashGrouped((unsigned)pr->spPurse[s], t, sizeof(t));
+	snprintf(val[n++], sizeof(val[0]), "$%s", t);
+	if (pr->spUrlPurse > 0) {
+		lab[n] = portstr_caps(PS_PR_URL_VICTORY);
+		formatCashGrouped((unsigned)pr->spUrlPurse, t, sizeof(t));
+		snprintf(val[n++], sizeof(val[0]), "$%s", t);
+	}
+	const float colW = (pw - 28.0f) / (float)n;
+	char labW[3][96];
+	int labLines[3];
+	bool twoLine = false;
+	for (int i = 0; i < n; i++) {
+		labLines[i] = uiWrap(buf, lab[i], UI_LABEL_PX, colW - 8.0f, labW[i], sizeof(labW[0]));
+		if (labLines[i] > 2)
+			labLines[i] = 2;
+		twoLine |= labLines[i] > 1;
+	}
+	const float extra = twoLine ? 13.0f : 0.0f;
+
+	// The card, centred as the other cards. No title: "Contract Terms" would
+	// only repeat the contract's own first heading.
+	const float headH = 56.0f + extra;
+	const float ph = fminf(H - 12.0f, headH + (float)(s_maxLines > total ? s_maxLines : total) * 17.0f + 8.0f);
+	const float py = floorf((H - ph) * 0.5f);
+	uiRoundRect(px, py, pw, ph, 6.0f, UI_Z, UI_DEEP);
+	uiRing(px, py, pw, ph, 6.0f, 1.0f, UI_Z + 0.005f, UI_RIM);
+	const float fy = py + 6.0f;
+	for (int i = 0; i < n; i++) {
+		const float x = px + 14.0f + (float)i * colW;
+		char* l = labW[i];
+		for (int k = 0; k < labLines[i] && l; k++) {
+			char* nl = strchr(l, '\n');
+			if (nl) *nl = '\0';
+			uiText(buf, l, UI_LABEL_PX, x, fy + 7.0f + 13.0f * (float)k, 0, UI_DIM, colW - 8.0f);
+			l = nl ? nl + 1 : NULL;
+		}
+		uiText(buf, val[i], 17.0f, x, fy + 25.0f + extra, 0, i == 0 ? UI_ACCENT : UI_WHITE, colW - 8.0f);
+		if (i > 0)
+			C2D_DrawRectSolid(x - 7.0f, fy + 2.0f, UI_Z + 0.01f, 1.0f, 30.0f + extra, UI_RIM);
+	}
+	C2D_DrawRectSolid(px + 10.0f, fy + 40.0f + extra, UI_Z + 0.01f, pw - 20.0f, 1.0f, C2D_Color32(255, 255, 255, 36));
+
+	// The contract. Should a language still run past the box, the lines
+	// close up (not under 15 px).
+	const float tx = px + 14.0f, ty = py + headH, room = py + ph - 6.0f - ty;
+	float lh = 17.0f;
+	if ((float)total * lh > room)
+		lh = fmaxf(15.0f, room / (float)total);
+	static int s_warned = -1;
+	if ((float)total * lh > room + 0.5f && s_warned != s) {
+		s_warned = s;
+		char b[96];
+		snprintf(b, sizeof(b), "sponsor card: %s's terms run past the box (%d lines)", pr->spKey[s], total);
+		dlog(b);
+	}
+	const float gap = uiMeasure(buf, "a a", bodyPx) - uiMeasure(buf, "aa", bodyPx);
+	int k = 0;
+	for (int p = 0; p < np; p++) {
+		const char* line = st.wrapped[p];
+		for (int l = 0; l < st.lines[p] && line; l++, k++) {
+			const char* nl = strchr(line, '\n');
+			char seg[192];
+			if (nl) {
+				size_t slen = (size_t)(nl - line);
+				if (slen >= sizeof(seg)) slen = sizeof(seg) - 1;
+				memcpy(seg, line, slen);
+				seg[slen] = '\0';
+			} else {
+				snprintf(seg, sizeof(seg), "%s", line);
+			}
+			const float ly = ty + lh * 0.5f + (float)k * lh;
+			if (ly + lh * 0.5f <= ty + room + 0.5f) {
+				const int hl = st.headLen[p];
+				if (l == 0 && hl > 0 && (int)strlen(seg) >= hl && strncmp(seg, st.para[p], hl) == 0) {
+					char head[64];
+					snprintf(head, sizeof(head), "%.*s", hl, seg);
+					const float hw = uiText(buf, head, bodyPx, tx, ly, 0, UI_ACCENT, 0.0f);
+					const char* rest = seg + hl;
+					while (*rest == ' ')
+						rest++;
+					uiText(buf, rest, bodyPx, tx + hw + gap, ly, 0, C2D_Color32(230, 230, 230, 255),
+						textW - hw - gap);
+				} else {
+					uiText(buf, seg, bodyPx, tx, ly, 0, C2D_Color32(230, 230, 230, 255), textW);
+				}
+			}
+			line = nl ? nl + 1 : NULL;
+		}
+	}
+}
+
+// The top screen while a post-race screen is up: its kit card, true when
+// there is one (the menu's and the stats' are drawn by their own).
+static bool drawPostRaceTop(const MenuState* m) {
+	static C2D_TextBuf buf = NULL;
+	if (!buf)
+		buf = C2D_TextBufNew(4096);
+	if (!buf || !g_uiFont || g_postRace.inStats)
+		return false;
+	const int scr = postRaceScreenOf(m->screenName);
+	if (scr != 1 && scr != 2 && scr != 4 && scr != 5 && scr != 6 && scr != 7)
+		return false;
+	scissorReset();
+	C2D_TextBufClear(buf);
+	switch (scr) {
+		case 2: drawPostRaceRewardTop(buf); break;
+		case 6: drawPostRaceSponsorPopupTop(buf); break;
+		case 7: drawPostRaceSponsorTop(buf, m); break;
+		default: drawPostRaceTableTop(buf, scr); break;
+	}
+	return true;
+}
+
+// PORT: View Signed Sponsors (UI_RewardsSponsor.fng) in the crib -- same kit
+// contract card on top (drawPostRaceSponsorTop()) and 3x2 sponsor grid below,
+// with no Sign button and no top-screen scroll.
+static bool drawUiCribSponsors(const MenuState* m) {
+	static C2D_TextBuf buf = NULL;
+	if (!buf)
+		buf = C2D_TextBufNew(2048);
+	if (!buf || !g_uiFont || !m->isPostSponsor || !m->navBottom ||
+			strcasecmp(m->screenName, CRIB_SPONSORS_FNG) != 0)
+		return false;
+	const PostRace* pr = &g_postRace;
+	C2D_TextBufClear(buf);
+	fskBegin(m);
+	scissorReset();
+	const float W = BOTTOM_W, H = BOTTOM_H;
+	uiScreenBackdrop(W, H);
+	uiSkinHeader(buf, portstr(PS_BACK), m->hasScreenTitle ? &m->screenTitleText : NULL, NULL,
+		feHelpHash(m->screenName) != 0);
+	const int n = pr->spCount < EVENTDB_STAGE_SPONSORS ? pr->spCount : EVENTDB_STAGE_SPONSORS;
+	const float mx = 12.0f, gap = 8.0f, th = 68.0f;
+	const int cols = SP_GRID_COLS;
+	const int rows = n > 0 ? (n + cols - 1) / cols : 0;
+	const float tw = (W - 2.0f * mx - gap * (float)(cols - 1)) / (float)cols;
+	const float gridH = rows > 0 ? (float)rows * th + (float)(rows - 1) * gap : 0.0f;
+	const float y0 = UI_HEAD_H + floorf((H - UI_HEAD_H - gridH) * 0.5f);
+	for (int i = 0; i < n && i < m->itemCount; i++) {
+		const int r = i / cols, c = i % cols;
+		const int inRow = (r + 1) * cols <= n ? cols : n - r * cols;
+		const float rowX = mx + (float)(cols - inRow) * (tw + gap) * 0.5f;
+		const float x = rowX + (float)c * (tw + gap), y = y0 + (float)r * (th + gap);
+		const bool sel = i == m->selected;
+		uiRowBar(x, y, tw, th, sel);
+		const C2D_Image logo = m->itemIcons[i];
+		if (logo.tex && logo.subtex && logo.subtex->width && logo.subtex->height) {
+			const float bw = tw - 16.0f, bh = 34.0f;
+			const float k = fminf(bw / (float)logo.subtex->width, bh / (float)logo.subtex->height);
+			const float lw = (float)logo.subtex->width * k, lh = (float)logo.subtex->height * k;
+			C2D_ImageTint dim;
+			if (!sel)
+				C2D_AlphaImageTint(&dim, 0.6f);
+			C2D_DrawImageAt(logo, x + (tw - lw) * 0.5f, y + 6.0f + (bh - lh) * 0.5f, UI_Z + 0.02f,
+				sel ? NULL : &dim, k, k);
+		}
+		const char* name = m->dynLabels[i][0] ? m->dynLabels[i] : pr->spKey[i];
+		uiText(buf, name, 13.0f, x + tw * 0.5f, y + th - 14.0f, 1, sel ? UI_ACCENT : UI_WHITE, tw - 8.0f);
+		fskHit(x - gap * 0.5f, y - gap * 0.5f, tw + gap, th + gap, FSK_ITEM, (u32)i);
+	}
+	return true;
+}
+
+static bool drawCribSponsorTop(const MenuState* m) {
+	static C2D_TextBuf buf = NULL;
+	if (!buf)
+		buf = C2D_TextBufNew(4096);
+	if (!buf || !g_uiFont || !m || !m->loaded || !m->isPostSponsor ||
+			strcasecmp(m->screenName, CRIB_SPONSORS_FNG) != 0 || g_postRace.spCount <= 0)
+		return false;
+	scissorReset();
+	C2D_TextBufClear(buf);
+	drawPostRaceSponsorTop(buf, m);
+	return true;
+}
+
+// PORT: UI_MagazineSelect.fng top-screen info card (selected magazine/DVD's
+// logo, title and description, fit cleanly without scrolling) while the bottom
+// screen runs the interactive grid (drawUiIconGrid()).
+static bool drawMagSelectTop(const MenuState* m) {
+	static C2D_TextBuf buf = NULL;
+	if (!buf)
+		buf = C2D_TextBufNew(2048);
+	if (!buf || !g_uiFont || !m || !m->loaded || !m->isMagSelect)
+		return false;
+	const MagSelState* s = &g_magSel;
+	const int r = m->selected;
+	if (r < 0 || r >= s->count)
+		return false;
+	scissorReset();
+	C2D_TextBufClear(buf);
+	const float W = SCREEN_TOP_W, H = SCREEN_TOP_H;
+	const float px = 12.0f, pw = W - 24.0f;
+	const C2D_Image thumb = texcache_find(&m->texCache, magSelectThumbHash(r));
+	const bool hasThumb = thumb.tex && thumb.subtex && thumb.subtex->width && thumb.subtex->height;
+	char title[128], body[512], wrapped[640];
+	langTextToUtf8(s->title[r], title, sizeof(title));
+	langTextToUtf8(s->body[r], body, sizeof(body));
+	const float thumbW = hasThumb ? 96.0f : 0.0f;
+	const float textX = px + 14.0f + (hasThumb ? thumbW + 12.0f : 0.0f);
+	const float textW = px + pw - 14.0f - textX;
+	const float bodyPx = 14.0f;
+	const int lines = body[0] ? uiWrap(buf, body, bodyPx, textW, wrapped, sizeof(wrapped)) : 0;
+	const float lh = 17.0f;
+	const float contentH = fmaxf(hasThumb ? 104.0f : 0.0f, 38.0f + (float)lines * lh);
+	const float ph = fminf(H - 16.0f, contentH + 22.0f);
+	const float py = floorf((H - ph) * 0.5f);
+	uiRoundRect(px, py, pw, ph, 6.0f, UI_Z, UI_DEEP);
+	uiRing(px, py, pw, ph, 6.0f, 1.0f, UI_Z + 0.005f, UI_RIM);
+	if (hasThumb) {
+		const float bx = px + 12.0f, by = py + floorf((ph - 96.0f) * 0.5f), bw = thumbW, bh = 96.0f;
+		uiRoundRect(bx, by, bw, bh, 4.0f, UI_Z + 0.01f, C2D_Color32(0, 0, 0, 140));
+		uiRing(bx, by, bw, bh, 4.0f, 1.0f, UI_Z + 0.015f, UI_RIM);
+		const float k = fminf((bw - 10.0f) / (float)thumb.subtex->width,
+			(bh - 10.0f) / (float)thumb.subtex->height);
+		const float iw = (float)thumb.subtex->width * k, ih = (float)thumb.subtex->height * k;
+		C2D_DrawImageAt(thumb, bx + (bw - iw) * 0.5f, by + (bh - ih) * 0.5f, UI_Z + 0.02f, NULL, k, k);
+	}
+	uiText(buf, title, 17.0f, textX, py + 20.0f, 0, UI_ACCENT, textW);
+	C2D_DrawRectSolid(textX, py + 33.0f, UI_Z + 0.01f, textW, 1.0f, C2D_Color32(255, 255, 255, 36));
+	if (lines > 0) {
+		const float ty = py + 42.0f, room = py + ph - 10.0f - ty;
+		const float useLh = (float)lines * lh > room ? fmaxf(14.5f, room / (float)lines) : lh;
+		char* p = wrapped;
+		for (int k = 0; k < lines && p; k++) {
+			char* nl = strchr(p, '\n');
+			if (nl) *nl = '\0';
+			const float ly = ty + useLh * 0.5f + (float)k * useLh;
+			if (ly + useLh * 0.5f <= ty + room + 0.5f)
+				uiText(buf, p, bodyPx, textX, ly, 0, C2D_Color32(230, 230, 230, 255), textW);
+			p = nl ? nl + 1 : NULL;
+		}
+	}
+	return true;
+}
+
+// PORT: UI_MagazineView / UI_MagazineReward lower screen -- the cover is on
+// the top screen, so the lower panel shows a clean kit action pill instead of
+// the raw retail FNG button.
+static bool drawUiMagBottom(const MenuState* m) {
+	static C2D_TextBuf buf = NULL;
+	if (!buf)
+		buf = C2D_TextBufNew(512);
+	if (!buf || !g_uiFont || (!m->isMagView && !m->isMagReward))
+		return false;
+	C2D_TextBufClear(buf);
+	fskBegin(m);
+	scissorReset();
+	const float W = BOTTOM_W, H = BOTTOM_H;
+	uiScreenBackdrop(W, H);
+	const bool isView = m->isMagView;
+	const char* label = isView ? portstr(PS_BACK)
+		: (g_magReward.label[0] ? g_magReward.label : portstr(PS_PR_CONTINUE));
+	const char glyph = isView ? 'B' : 'A';
+	const u32 key = isView ? KEY_B : KEY_A;
+	const float pw = W - 48.0f, ph = 46.0f;
+	const float px = 24.0f, py = floorf((H - ph) * 0.5f);
+	uiButton(buf, px, py, pw, ph, glyph, label, true, false);
+	fskHit(px - 4.0f, py - 6.0f, pw + 8.0f, ph + 12.0f, FSK_KEY, key);
+	return true;
+}
+
+// PORT: Custom Gauges colour picker (stages 2..4) on the lower screen in the
+// U2-UI kit while the live tachometer cluster previews on the top screen.
+static bool drawUiHudPicker(const MenuState* m) {
+	static C2D_TextBuf buf = NULL;
+	if (!buf)
+		buf = C2D_TextBufNew(1024);
+	if (!buf || !g_uiFont || !m->isBodyShop || !m->navBottom || !g_bodyShop.browsing ||
+			!hudListUp(m) || g_hudPick.stage < 2)
+		return false;
+	const int li = g_hudPick.stage - 2;
+	const int n = g_hudPick.nCol[li] < 16 ? g_hudPick.nCol[li] : 16;
+	C2D_TextBufClear(buf);
+	fskBegin(m);
+	scissorReset();
+	const float W = BOTTOM_W, H = BOTTOM_H;
+	uiScreenBackdrop(W, H);
+	uiSkinHeader(buf, portstr(PS_BACK), NULL, g_hudPick.title[li], false);
+	// Stage indicator dots (1..3) in the header's right corner.
+	for (int d = 0; d < 3; d++)
+		C2D_DrawCircleSolid(W - 36.0f + (float)d * 10.0f, 18.0f, UI_Z + 0.03f,
+			d == li ? 3.2f : 2.0f, d == li ? UI_ACCENT : C2D_Color32(255, 255, 255, 80));
+	const int cols = HUDPICK_GRID_COLS;
+	const int rows = n > 0 ? (n + cols - 1) / cols : 0;
+	const float sw = 44.0f, sh = 40.0f, gap = 8.0f;
+	const float availTop = UI_HEAD_H + 8.0f, availBot = H - UI_FOOT_H - 8.0f;
+	const float gridH = rows > 0 ? (float)rows * sh + (float)(rows - 1) * gap : 0.0f;
+	const float y0 = availTop + floorf(((availBot - availTop) - gridH) * 0.5f);
+	g_hudPickRectN = n;
+	for (int k = 0; k < n; k++) {
+		const int r = k / cols, c = k % cols;
+		const int inRow = (r + 1) * cols <= n ? cols : n - r * cols;
+		const float rowW = (float)inRow * sw + (float)(inRow - 1) * gap;
+		const float x = floorf((W - rowW) * 0.5f) + (float)c * (sw + gap);
+		const float y = y0 + (float)r * (sh + gap);
+		const bool sel = (k + 1 == g_hudPick.cur);
+		const u32 rgb = g_hudPick.colRgb[li][k];
+		const u32 col = C2D_Color32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
+		uiRowBar(x, y, sw, sh, sel);
+		uiRoundRect(x + 6.0f, y + 6.0f, sw - 12.0f, sh - 12.0f, 4.0f, UI_Z + 0.02f, col);
+		uiRing(x + 6.0f, y + 6.0f, sw - 12.0f, sh - 12.0f, 4.0f, 1.0f, UI_Z + 0.025f,
+			sel ? UI_WHITE : C2D_Color32(255, 255, 255, 70));
+		g_hudPickRect[k][0] = x - gap * 0.5f;
+		g_hudPickRect[k][1] = y - gap * 0.5f;
+		g_hudPickRect[k][2] = sw + gap;
+		g_hudPickRect[k][3] = sh + gap;
+	}
+	const UiAct kActs[1] = { { portstr(g_hudPick.stage == 4 ? PS_SELECT : PS_PR_CONTINUE), 'A', KEY_A, true } };
+	uiSkinFooter(buf, kActs, 1);
+	return true;
+}
+
+static void drawHudPreviewTop(const Config* cfg, const MenuState* m) {
+	scissorReset();
+	const float cx0 = 24.0f, cy0 = 16.0f, cw = SCREEN_TOP_W - 48.0f, ch = SCREEN_TOP_H - 32.0f;
+	uiRoundRect(cx0, cy0, cw, ch, 6.0f, UI_Z, UI_DEEP);
+	uiRing(cx0, cy0, cw, ch, 6.0f, 1.0f, UI_Z + 0.005f, UI_RIM);
+	hudPreviewSync(cfg, m, true);
+}
+
+// PORT: Photo Shoot (UI_ShowCase_Preview.fng) lower screen in the U2-UI kit;
+// the street and magazine/DVD cover frame remain on the top screen.
+static bool drawUiShoot(const MenuState* m) {
+	static C2D_TextBuf buf = NULL;
+	if (!buf)
+		buf = C2D_TextBufNew(1024);
+	if (!buf || !g_uiFont || !m->isShoot)
+		return false;
+	C2D_TextBufClear(buf);
+	fskBegin(m);
+	scissorReset();
+	const float W = BOTTOM_W, H = BOTTOM_H;
+	uiScreenBackdrop(W, H);
+	const ShootMode md = g_shoot.mode;
+	uiSkinHeader(buf, NULL, NULL, portstr(PS_MK_SHOWCASE), false);
+	const float top = UI_HEAD_H;
+	if (md == SHOOT_MENU) {
+		const float mx = 16.0f, pw = W - 2.0f * mx, ph = 38.0f, gap = 8.0f;
+		const float listH = (float)SHOOT_BUTTONS * ph + (float)(SHOOT_BUTTONS - 1) * gap;
+		const float y0 = top + floorf((H - top - listH) * 0.5f);
+		for (int k = 0; k < SHOOT_BUTTONS; k++) {
+			const float y = y0 + (float)k * (ph + gap);
+			const bool sel = (k == g_shoot.current);
+			uiRowBar(mx, y, pw, ph, sel);
+			const C2D_Text* t = uiWidgetText(m, g_shoot.btn[k]);
+			if (t)
+				uiCText(t, 16.0f, W * 0.5f, y + ph * 0.5f, 1, sel ? UI_ACCENT : UI_WHITE, pw - 52.0f);
+			if (sel)
+				drawPadGlyph('A', mx + pw - 22.0f, y + ph * 0.5f, 17.0f, UI_Z + 0.04f);
+			g_shootBtnRect[k][0] = mx - 4.0f;
+			g_shootBtnRect[k][1] = y - gap * 0.5f;
+			g_shootBtnRect[k][2] = pw + 8.0f;
+			g_shootBtnRect[k][3] = ph + gap;
+		}
+	} else if (md == SHOOT_PICTURE) {
+		const float mx = 24.0f, pw = W - 2.0f * mx, ph = 46.0f, gap = 14.0f;
+		const float y0 = top + floorf((H - top - (2.0f * ph + gap)) * 0.5f);
+		const char* acc = g_shoot.label[2][0] ? g_shoot.label[2] : portstr(PS_PR_CONTINUE);
+		const char* bck = g_shoot.label[1][0] ? g_shoot.label[1] : portstr(PS_BACK);
+		uiButton(buf, mx, y0, pw, ph, 'A', acc, true, false);
+		fskHit(mx - 4.0f, y0 - 4.0f, pw + 8.0f, ph + 8.0f, FSK_KEY, KEY_A);
+		uiButton(buf, mx, y0 + ph + gap, pw, ph, 'B', bck, false, false);
+		fskHit(mx - 4.0f, y0 + ph + gap - 4.0f, pw + 8.0f, ph + 8.0f, FSK_KEY, KEY_B);
+	} else {
+		const int act = md == SHOOT_CONTROL ? SHOOT_BTN_CONTROL : SHOOT_BTN_SHOWOFF;
+		const C2D_Text* t = uiWidgetText(m, g_shoot.btn[act]);
+		if (t)
+			uiCText(t, 18.0f, W * 0.5f, top + 46.0f, 1, UI_ACCENT, W - 32.0f);
+		const float mx = 24.0f, pw = W - 2.0f * mx, ph = 46.0f;
+		const float py = top + floorf((H - top - ph) * 0.5f) + 16.0f;
+		const char* bck = g_shoot.label[1][0] ? g_shoot.label[1] : portstr(PS_BACK);
+		uiButton(buf, mx, py, pw, ph, md == SHOOT_SHOWOFF ? 'B' : 0, bck, true, false);
+		fskHit(mx - 4.0f, py - 6.0f, pw + 8.0f, ph + 12.0f, FSK_KEY, KEY_START);
+	}
+	return true;
 }
 
 // The race panel down the left: position, lap and time with the lap's
@@ -71946,10 +72745,24 @@ int main(int argc, char* argv[])
 				drawMenu(&menu, fngStageFrames);
 				scissorReset();
 			}
-			// The shops' Visual Rating meter, over the car (vrTick()).
-			if (feNavBottom && bootState == BOOT_MENU && g_vr.pushed && g_vrMenu.loaded) {
+			// The shops' Visual Rating meter, over the car (vrTick()), suppressed
+			// while Custom Gauges draws its top-screen cluster preview card.
+			if (feNavBottom && bootState == BOOT_MENU && g_vr.pushed && g_vrMenu.loaded &&
+					!(hudPreviewUp && g_hudPick.hud)) {
 				sceneBegin(targetTop);
 				vrDraw(fngStageFrames);
+			}
+			// PORT: top-screen info cards for frontend menus whose details belong
+			// up top while the touch screen handles selection.
+			if (feNavBottom && bootState == BOOT_MENU && menu.loaded && menu.isPostSponsor) {
+				sceneBegin(targetTop);
+				drawCribSponsorTop(&menu);
+			} else if (feNavBottom && bootState == BOOT_MENU && menu.loaded && menu.isMagSelect) {
+				sceneBegin(targetTop);
+				drawMagSelectTop(&menu);
+			} else if (hudPreviewUp && g_hudPick.hud && feNavBottom) {
+				sceneBegin(targetTop);
+				drawHudPreviewTop(&cfg, &menu);
 			}
 			if (feNavBottom) {
 				// The frontend's screen on the lower panel (#282), over the
@@ -72026,6 +72839,10 @@ int main(int argc, char* argv[])
 				postRaceMenuUp(&menu);
 			const bool prStatsTop = bootState == BOOT_WORLD && worldUi == WORLD_UI_POSTRACE &&
 				g_postRace.inStats;
+			// PORT: the list's other screens are kit cards as well.
+			const bool prCardTop = !prSummary && !prStatsTop && bootState == BOOT_WORLD &&
+				worldUi == WORLD_UI_POSTRACE;
+			bool prCardDrawn = false;
 			if (prSummary) {
 				scissorReset();
 				drawPostRaceSummaryTop();
@@ -72033,6 +72850,8 @@ int main(int argc, char* argv[])
 			} else if (prStatsTop) {
 				scissorReset();
 				drawPostRaceStatsTop();
+				menuClipBegin(&menu);
+			} else if (prCardTop && (prCardDrawn = drawPostRaceTop(&menu))) {
 				menuClipBegin(&menu);
 			} else {
 				drawMenu(&menu, fngStageFrames);
@@ -72044,13 +72863,6 @@ int main(int argc, char* argv[])
 				drawCarSelect(&menu);
 				// The body shop's parts list (drawBodyShopParts()).
 				drawBodyShopParts(&menu);
-				// The Custom Gauges preview, centred on this screen under the
-				// swatch row.
-				if (hudPreviewUp && g_hudPick.hud && feNavBottom) {
-					scissorReset();
-					hudPreviewSync(&cfg, &menu, true);
-					menuClipBegin(&menu);
-				}
 				// The graphics shop's Total Cost (drawPaintCategory()), and the
 				// decal hub's (drawDecalTotal()).
 				drawPaintCategory(&menu);
@@ -72074,7 +72886,7 @@ int main(int argc, char* argv[])
 				// rings, so it needs the same icon row and option-title bar
 				// drawn into it. The map and the mailbox are not, and
 				// drawCarousel() is a no-op on a screen with no items.
-				if (!prSummary)
+				if (!prSummary && !prCardDrawn)
 					drawCarousel(&menu);
 				// Its confirm (UI_InGameDialog), over it on the same screen;
 				// the photo shoot's save question is on the lower panel, and

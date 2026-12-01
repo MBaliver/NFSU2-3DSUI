@@ -86,6 +86,16 @@ static const PortStrDef kStr[PS_COUNT] = {
 		"Siguiente", "Volgende", "N\xC3\xA4sta", "N\xC3\xA6ste" } },
 	[PS_PR_TERMS] = { 0, 0, { "Terms", "Conditions", "Bedingungen", "Condizioni",
 		"Condiciones", "Voorwaarden", "Villkor", "Vilk\xC3\xA5r" } },
+	// The sponsor card (drawPostRaceSponsorTop()): UI_Sponsorship_new.fng's own
+	// labels; Required Races keeps its "3. " (the card skips it).
+	[PS_PR_SIGNING_BONUS] = { 0x2BF01869u, 0, { "Signing Bonus" } },
+	[PS_PR_SPONSOR_PURSE] = { 0x1F2F3AFBu, 0, { "Sponsor Race Purse" } },
+	[PS_PR_URL_VICTORY] = { 0x58BABCFCu, 0, { "Each URL Victory" } },
+	[PS_PR_REQUIRED_RACES] = { 0x3DE28F60u, 0, { "3. Required Races" } },
+	// The reward and popup cards' words, their FNGs' own.
+	[PS_PR_REP_WON] = { 0x40152751u, 0, { "Reputation Points Won" } },
+	[PS_PR_BANK_WON] = { 0x75D23E29u, 0, { "Bank Won" } },
+	[PS_PR_SELECT_A_SPONSOR] = { 0xC101E626u, 0, { "Select a sponsor!" } },
 	[PS_BACK] = { 0x001335F0u, 0, { "Back" } },
 	[PS_HELP] = { 0x53FCAFE5u, 0, { "Help" } },
 	[PS_SELECT] = { 0x8202C364u, 0, { "Select" } },
