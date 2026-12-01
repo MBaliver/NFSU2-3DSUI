@@ -21,8 +21,10 @@
 #include "cardb.h"
 #include "carsim.h"
 #include "difficulty.h"
+#include "futurepoints.h"
 #include "opponent.h"
 #include "race.h"
+#include "racepass.h"
 #include "topology.h"
 #include "trackdb.h"
 #include "trackroute.h"
@@ -54,6 +56,10 @@ bool world_collide_coord(const World* w, int coord, const float from[3], float t
 
 // main.c's body band and footprint, by marker.
 #include "world_body.inc"
+
+// The cheat codes (cheats.c, #446) perfdb.c asks: none entered in a sim.
+bool cheats_perf_level(int level) { (void)level; return false; }
+bool cheats_contest_vinyls(void) { return false; }
 
 static World g_world;
 static int g_verbose;
@@ -140,6 +146,14 @@ typedef struct {
 	bool  open[I_COUNT];     // reported, and not over yet
 	int   count[I_COUNT];
 	float wallSec, offSec, stallSec;
+	float fpSec, fpWallSec; // on FuturePoints, and against a wall on it
+	// The weave on straights (WEAVE_*): [0] driving the AiLine, [1] on
+	// FuturePoints -- seconds, yaw rate and steer squared over them, and the
+	// yaw rate's swings from one side to the other.
+	float stSec[2], stYaw2[2], stSteer2[2], stLat2[2];
+	int   stFlips[2];
+	float stPeak, stHdg;
+	int   stSign;
 	// time spent touching another car of the field, and how many touches
 	float carSec;
 	int   carHits;
@@ -165,6 +179,12 @@ typedef struct {
 } Watch;
 
 #define PRINT_MAX 12
+// The weave measure: a straight is the line within WEAVE_DEG of its heading
+// from 30 m behind the car to 80 m ahead; a swing counts once the yaw rate has
+// passed WEAVE_FLIP_DEGS deg/s on one side before crossing to the other.
+#define WEAVE_DEG 3.0f
+#define WEAVE_SPEED 20.0f
+#define WEAVE_FLIP_DEGS 1.5f
 
 static void incident(const Opponent* o, Watch* m, int kind, float sec, const char* extra)
 {
@@ -301,6 +321,18 @@ int main(int argc, char** argv)
 	snprintf(path, sizeof(path), "%s/TRACKS/ROUTESL4RA/Routes%d%s.bin", pc, track,
 		reverse ? "B" : "F");
 	TrackRouteSet* trs = trackroute_open(path, lg);
+	// As main.c: retail's InitTrackRoutes race pass on the racers' routes
+	// (racepass.h). AIRACE_NOPASS=1 drives the file's own signs (bisecting).
+	if (trs && !getenv("AIRACE_NOPASS")) {
+		RacePassStats ps;
+		if (racepass_run(trs, route, track, &ps))
+			printf("  racepass %d%s: %d routes relevant, %d signs gone, %d changes in %d passes, "
+				"racer signs 0:%d 1:%d 2:%d 3:%d 4:%d 7:%d 8:%d 10:%d, posted vs file: "
+				"racers %d players %d points\n", track, reverse ? "B" : "F", ps.relevant, ps.gone, ps.changes, ps.passes,
+				ps.racerSigns[0], ps.racerSigns[1], ps.racerSigns[2], ps.racerSigns[3],
+				ps.racerSigns[4], ps.racerSigns[7], ps.racerSigns[8], ps.racerSigns[10],
+				ps.diffRacer, ps.diffPlayer);
+	}
 	const AiLineWalls walls = { lineWallsThunk, NULL, lineGroundThunk };
 	float gridXY[2 * (OPPONENT_MAX + 1)];
 	int nGrid = 0;
@@ -313,7 +345,8 @@ int main(int argc, char** argv)
 	}
 	f.line = ailine_build(trs, route, grid[2], gridXY, nGrid, g_noWalls ? NULL : &walls,
 		g_verbose ? lg : NULL);
-	trackroute_close(trs);
+	// As main.c: the field keeps the route points (the drive target, TASKS.md #549).
+	f.routes = trs;
 	for (int k = 0; k < f.count; k++) f.car[k].sim.controlMode = mode;
 	// As main.c's race start: a Quick Race is never Street X.
 	f.mellowMu = carsim_mellow_mu(false, raceTypeMask);
@@ -644,10 +677,61 @@ int main(int argc, char** argv)
 					o->drv.throttleAdaptive.coef[2], o->drv.throttleAdaptive.term[0],
 					o->drv.throttleAdaptive.term[1], o->drv.throttleAdaptive.term[2]);
 			if (trace && ((int)(sec / dt) % 3) == 0)
-				fprintf(trace, "C,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.2f,%.1f,%d,%d\n", o->name, sec,
+				fprintf(trace, "C,%s,%.2f,%.2f,%.2f,%.2f,%.1f,%.2f,%.1f,%d,%d,%d,%.2f,%.1f\n", o->name, sec,
 					o->sim.pos[0], o->sim.pos[1], o->sim.pos[2], o->coord.dist,
-					o->drv.lateral_m, o->sim.speed, (int)wall, (int)o->unstuck);
+					o->drv.lateral_m, o->sim.speed, (int)wall, (int)o->unstuck, (int)o->fpOn,
+					o->lineLat, o->drv.desired);
+			if (trace && ((int)(sec / dt) % 3) == 0 && o->fpOn) {
+				const float p2[2] = { o->sim.pos[0], o->sim.pos[1] };
+				float a0[2], a1[2];
+				if (fp_point_ahead(o->fp, p2, 0.0f, 0.0f, a0) && fp_point_ahead(o->fp, p2, 20.0f, 0.0f, a1))
+					fprintf(trace, "F,%s,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f\n", o->name, sec, a0[0], a0[1], a1[0], a1[1], fp_speed_ahead(o->fp, p2, 0.0f));
+			}
 			if (wall) m->wallSec += dt;
+			if (o->fpOn) { m->fpSec += dt; if (wall) m->fpWallSec += dt; }
+			// The weave: on a straight (the line's heading within WEAVE_DEG from
+			// 30 m back to 80 m on), at speed and left alone, how fast the
+			// car's heading swings and how often it swings back.
+			{
+				bool straight = f.line && o->sim.speed > WEAVE_SPEED && !o->unstuck &&
+					!o->avoiding && !touching[k] && !wall && o->sim.onGround;
+				float d0[2];
+				if (straight && ailine_pose(f.line, o->lineDist, 0.0f, NULL, d0)) {
+					static const float kAt[3] = { -30.0f, 40.0f, 80.0f };
+					for (int a = 0; a < 3 && straight; a++) {
+						float da[2];
+						if (!ailine_pose(f.line, o->lineDist + kAt[a], 0.0f, NULL, da) ||
+								d0[0] * da[0] + d0[1] * da[1] < cosf(WEAVE_DEG * 0.0174533f))
+							straight = false;
+					}
+				} else straight = false;
+				if (straight) {
+					const int j = o->fpOn ? 1 : 0;
+					// The heading's own rate, frame to frame: what a watcher sees
+					// (sim.w[2] carries the body's jitter as well).
+					const float hdg = atan2f(o->sim.rot[0][1], o->sim.rot[0][0]);
+					float dh = m->stSign || m->stPeak > 0.0f || m->stHdg != 0.0f ? hdg - m->stHdg : 0.0f;
+					while (dh > 3.14159f) dh -= 6.28319f;
+					while (dh < -3.14159f) dh += 6.28319f;
+					m->stHdg = hdg;
+					const float yaw = dh / dt * 57.2958f;
+					m->stSec[j] += dt;
+					m->stYaw2[j] += yaw * yaw * dt;
+					m->stSteer2[j] += o->lastSteerDeg * o->lastSteerDeg * dt;
+					m->stLat2[j] += o->drv.lateral_m * o->drv.lateral_m * dt;
+					const int sg = yaw > 0.0f ? 1 : -1;
+					if (fabsf(yaw) > m->stPeak) m->stPeak = fabsf(yaw);
+					if (sg != m->stSign) {
+						if (m->stSign && m->stPeak > WEAVE_FLIP_DEGS) m->stFlips[j]++;
+						m->stSign = sg;
+						m->stPeak = 0.0f;
+					}
+				} else {
+					m->stSign = 0;
+					m->stPeak = 0.0f;
+					m->stHdg = 0.0f;
+				}
+			}
 			if (touching[k]) {
 				m->carSec += dt;
 				if (!m->prevCar) {
@@ -700,13 +784,21 @@ int main(int argc, char** argv)
 		const float avg = m->samples ? m->sumSpeed / (float)m->samples : 0.0f;
 		printf("RESULT %d%s %-10s %-8s %s %7.1f s avg %5.1f top %5.1f prog %6.0f/%-6.0f "
 			"wall %5.1f s off %5.1f s (worst %4.1f) stall %5.1f s | wall %d off %d stall %d "
-			"wrong %d air %d reset %d unstuck %d hop %d cars %.1f s %d mellow %.0f s %d launch %.1f s\n",
+			"wrong %d air %d reset %d unstuck %d hop %d cars %.1f s %d mellow %.0f s %d launch %.1f s fp %.0f s fpwall %.1f s\n",
 			track, reverse ? "B" : "F", o->name, o->carDir,
 			m->finished ? "FIN" : "DNF", m->finished ? m->finishSec : sec, avg,
 			m->maxSpeed, m->progress, goal, m->wallSec, m->offSec, m->worstOff,
 			m->stallSec, m->count[I_WALL], m->count[I_OFFLINE], m->count[I_STALL],
 			m->count[I_WRONG], m->count[I_AIR], m->count[I_RESET], m->count[I_UNSTUCK],
-			m->count[I_HOP], m->carSec, m->carHits, m->mellowSec, m->moverSwaps, m->launchSec);
+			m->count[I_HOP], m->carSec, m->carHits, m->mellowSec, m->moverSwaps, m->launchSec, m->fpSec, m->fpWallSec);
+		printf("WEAVE %d%s %-10s line %.1f s yaw %.2f steer %.2f lat %.2f flips %d fp %.1f s yaw %.2f steer %.2f lat %.2f flips %d\n",
+			track, reverse ? "B" : "F", o->name,
+			m->stSec[0], m->stSec[0] > 0 ? sqrtf(m->stYaw2[0] / m->stSec[0]) : 0.0f,
+			m->stSec[0] > 0 ? sqrtf(m->stSteer2[0] / m->stSec[0]) : 0.0f,
+			m->stSec[0] > 0 ? sqrtf(m->stLat2[0] / m->stSec[0]) : 0.0f, m->stFlips[0],
+			m->stSec[1], m->stSec[1] > 0 ? sqrtf(m->stYaw2[1] / m->stSec[1]) : 0.0f,
+			m->stSec[1] > 0 ? sqrtf(m->stSteer2[1] / m->stSec[1]) : 0.0f,
+			m->stSec[1] > 0 ? sqrtf(m->stLat2[1] / m->stSec[1]) : 0.0f, m->stFlips[1]);
 		if (!m->finished || m->count[I_RESET] || m->count[I_STALL] || m->count[I_WRONG])
 			bad++;
 	}

@@ -121,6 +121,7 @@ typedef struct {
 
 	float steerTo[2];   // +0x204, the world XY point being steered at
 	float lateral_m;    // DriveTarget::GetLateralOffset, metres right of line
+	bool retailTarget;  // PORT (#549): the target is retail's FuturePoints
 	float desired;      // +0x210, the speed the goal wants, m/s; < 0 backs up
 	float desiredPrev;  // +0x244
 
@@ -297,7 +298,12 @@ float aispeed_at(const AiSpeedProfile* p, float dist);
 // profile was planned on, and the braking it was scrubbed with (m/s^2): for a
 // path the profile does not cover, a fork's branch (TASKS.md #409).
 float aispeed_corner(const AiSpeedProfile* p, float curv);
+// Curvature (0x801FA46C) and GetSpeedLimitForCurvature (0x801FA2E4).
+float ai_curvature(const float a[2], const float b[2], const float c[2]);
+float ai_speed_for_curvature(float friction, float curv, float maxSpeed);
 float aispeed_braking(const AiSpeedProfile* p);
+// The friction its corners are planned on (futurepoints.c's FPCar).
+float aispeed_friction(const AiSpeedProfile* p);
 
 // The slowest sample in the profile, for the load log.
 float aispeed_min(const AiSpeedProfile* p);

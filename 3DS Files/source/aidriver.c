@@ -210,6 +210,28 @@ static float pidIntegral(const AiPidError* p) {
 	return p->integ.sum * (float)p->integ.count / den;
 }
 
+// PORT (TASKS.md #550): the derivative a racer steers on, averaged over the
+// time retail's five samples cover. Retail records a PidError once a 60 Hz
+// frame, so its Average of five spans 1/12 s; the port records once a drawn
+// frame (20..30 a second on the New 3DS), where five span 0.17..0.25 s. That
+// lag on the steering's damping rocked every racer side to side on a straight
+// (the sim's straights: yaw 12.6 deg/s rms, 3 swings a second). The newest
+// samples that fit AI_DERIV_SEC are averaged instead, at least one.
+#define AI_DERIV_SEC (5.0f / 60.0f)
+static float pidDerivRecent(const AiPidError* p, float dt) {
+	const AiAverage* a = &p->deriv;
+	if (a->count == 0) return 0.0f;
+	int n = dt > 0.0f ? (int)(AI_DERIV_SEC / dt + 0.5f) : a->count;
+	if (n < 1) n = 1;
+	if (n > a->count) n = a->count;
+	float sum = 0.0f;
+	for (int i = 0, j = a->idx; i < n; i++) {
+		j = j > 0 ? j - 1 : a->cap - 1;
+		sum += a->d[j];
+	}
+	return sum / (float)n;
+}
+
 // ---------------------------------------------------------------------------
 // AdaptivePIDControllerBase / Complicated: the circuit and sprint steering.
 // Adaptation rule 0 is the only one PsychoDriver asks for, so it is the only
@@ -432,6 +454,9 @@ static void recordWheelSlip(AiDriver* d, const CarSim* s, float dt, float vfwd) 
 // whole field across every track ran 3,241 s off the line and needed 87
 // unsticks; on the fixed weights, 121 s and 13. So every racer takes the
 // fixed-weight branch that retail keeps for the drift and drag styles.
+// #549: with FuturePoints ported it runs only on a retail target
+// (d->retailTarget), and there too the full field needed 50 unsticks to 32
+// and 172 s on the walls to 76 (solo no different). Still off.
 static const bool kSteerAdaptive = false;
 
 static float steerAdaptive(AiDriver* d, const CarSim* s, float speed, float vfwd,
@@ -498,6 +523,8 @@ static float steerAirborne(AiDriver* d, const CarSim* s, float curDeg, float vfw
 // profiles, it raced 1.2% slower and touched 3,719 times to 2,554 (485 s of
 // contact to 337), ran 65 s off the road to 44, and four racers left it on
 // 4101F and 4107B who otherwise did not.
+// #549: on FuturePoints alone (d->retailTarget) it was 0.5% slower with 45
+// unsticks to 32 across the full field. Still off.
 static const bool kThrottleAdaptive = false;
 #define AI_THR_ADAPTIVE_SPEED 30.0f   // 0x8031768C
 static float throttleAdaptive(AiDriver* d, float speed, float want, float dt) {
@@ -547,7 +574,7 @@ static void calcThrottleAndBrake(AiDriver* d, const CarSim* s, float dt,
 	}
 
 	float out, lo, hi;
-	if (kThrottleAdaptive && want > AI_THR_ADAPTIVE_SPEED) {
+	if (kThrottleAdaptive && d->retailTarget && want > AI_THR_ADAPTIVE_SPEED) {
 		out = throttleAdaptive(d, speed, want, dt);
 		lo = -1.0f;
 		hi = 1.0f;
@@ -679,12 +706,12 @@ void aidriver_drive(AiDriver* d, const CarSim* s, float dt, CarSimInput* out) {
 		}
 
 		P = wH * e1 + wB * e2;
-		float D = clampf(wH * d->heading.deriv.avg + wB * d->blended.deriv.avg,
+		float D = clampf(wH * pidDerivRecent(&d->heading, dt) + wB * pidDerivRecent(&d->blended, dt),
 			-1.0f, 1.0f);
 		float I = clampf(wH * pidIntegral(&d->heading) + wB * pidIntegral(&d->blended),
 			-AI_STEER_INTEGRAL_CLAMP, AI_STEER_INTEGRAL_CLAMP);
 
-		if (kSteerAdaptive && !drifting)
+		if (kSteerAdaptive && d->retailTarget && !drifting)
 			cmd = steerAdaptive(d, s, speed, vfwd, P, I, D, dt);
 		else
 			cmd = -P * kSteerP[mi] - D * kSteerD[mi] - I * kSteerI[mi];
@@ -1026,6 +1053,16 @@ float aispeed_corner(const AiSpeedProfile* p, float curv) {
 }
 
 float aispeed_braking(const AiSpeedProfile* p) { return p ? p->brake : 0.0f; }
+float aispeed_friction(const AiSpeedProfile* p) { return p ? p->fr : 0.0f; }
+
+// For futurepoints.c (TASKS.md #549): the same Curvature and
+// GetSpeedLimitForCurvature its corners plan on.
+float ai_curvature(const float a[2], const float b[2], const float c[2]) {
+	return curvature(a, b, c);
+}
+float ai_speed_for_curvature(float friction, float curv, float maxSpeed) {
+	return speedLimitForCurvature(friction, curv, maxSpeed);
+}
 int   aispeed_count(const AiSpeedProfile* p) { return p ? p->n : 0; }
 
 // ---------------------------------------------------------------------------
