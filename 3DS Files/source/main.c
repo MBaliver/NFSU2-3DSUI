@@ -67029,6 +67029,15 @@ int main(int argc, char* argv[])
 	if (haveConfig)
 		modfs_init(cfg.gameDir, cfg.modsSet ? cfg.mods : NULL, dlog);
 	cardb_set_build_region(haveConfig ? cfg.region : 0);
+	if (haveConfig) {
+		char croot[600];
+		if (buildGamePath(&cfg, "", croot, sizeof(croot))) {
+			size_t cn = strlen(croot);
+			if (cn > 0 && croot[cn - 1] == '/')
+				croot[cn - 1] = '\0';
+			cardb_set_data_root(croot);
+		}
+	}
 	// The cheat table (#446), 0x575770: the Best Buy record goes by region.
 	cheats_init(cardb_build_region());
 	{

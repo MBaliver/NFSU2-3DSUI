@@ -270,6 +270,7 @@ Já tem a pasta `sdmc:/nfsu2` funcionando?
 <summary><strong>Carros Regionais (Peugeot 106 / Corsa) e Áudio em <code>SDATA\sdat.viv</code></strong></summary>
 
 - **Peugeot 106 e Vauxhall/Opel Corsa:** Presentes apenas na versão europeia (UK/EU) de PC (a versão US tem `CIVIC` e `RSX`). O Data Setup empacota os carros encontrados e ignora os ausentes. Para ter o 106 e o Corsa numa cópia US, copie `CARS\PEUGOT106` e `CARS\CORSA` de uma cópia UK/EU para a pasta `CARS` do seu PC antes de rodar o Data Setup (ou rode novamente depois) e configure [`Region=`](#arquivo-de-configuração-nfsu2_configtxt) (`EU`, `ALL`, etc.). Sem essas pastas, mantenha `Region=US`.
+- **Carros que faltam na sua cópia:** um carro cuja pasta não existe na sua instalação de PC (por exemplo `CIVIC`/`RSX` numa cópia UK/EU com `Region=US`) agora é escondido da lista de carros, em vez de aparecer transparente. Limitação conhecida: isso só filtra a lista de seleção. Um save que já tenha esse carro escolhido ainda pode carregá-lo sem modelo; escolha outro carro ou ajuste `Region=`.
 - **Música e Vozes em `SDATA\sdat.viv`:** Algumas instalações guardam músicas e vozes dentro de `SDATA\sdat.viv` em vez das pastas `pfdata`/`speech`. O Data Setup extrai tudo automaticamente para um cache temporário sem alterar a pasta do jogo no PC.
 
 </details>

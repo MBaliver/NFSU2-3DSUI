@@ -606,6 +606,28 @@ float cardb_perf_measure(const CarDb* db, int carType) {
 //     region 0. Not ported (no such table here).
 static int s_buildRegion = 0;
 
+// SPEED2.EXE:0x610180's job, "is this car's data on the disc": the folder the
+// data lives in, set once at boot (cardb_set_data_root). A car whose packed
+// CARS/<NAME>.nfsc is missing -- a US car (CIVIC, RSX) on a UK/EU install, or the
+// reverse -- is dropped from the list instead of showing up invisible.
+static char s_dataRoot[600];
+
+void cardb_set_data_root(const char* root) {
+	snprintf(s_dataRoot, sizeof(s_dataRoot), "%s", root ? root : "");
+}
+
+bool cardb_car_data_present(const char* geomDir) {
+	if (!s_dataRoot[0] || !geomDir || !geomDir[0])
+		return true; // no root known: keep the old behaviour
+	char path[700];
+	snprintf(path, sizeof(path), "%s/CARS/%s.nfsc", s_dataRoot, geomDir);
+	FILE* f = fopen(path, "rb");
+	if (!f)
+		return false;
+	fclose(f);
+	return true;
+}
+
 int cardb_build_region(void) {
 	return s_buildRegion;
 }
@@ -883,6 +905,9 @@ int cardb_build_rows(const CarDb* db, int frontendCtx, int buildRegion,
 		if (r->carType < 0)
 			continue;
 		if (!cardb_region_allows(r->carType, buildRegion, /*debugUnlockAll=*/false))
+			continue;
+		// -- 0x610180, against the packed data rather than the PC folder --
+		if (!cardb_car_data_present(r->geomDir))
 			continue;
 
 		rows[n].carType = r->carType;

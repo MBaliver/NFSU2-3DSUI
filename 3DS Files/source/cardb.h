@@ -450,6 +450,8 @@ float cardb_perf_measure(const CarDb* db, int carType);
 int cardb_build_region(void);
 // PORT (#415): the config's Region key. Out of range means 0.
 void cardb_set_build_region(int region);
+void cardb_set_data_root(const char* root);
+bool cardb_car_data_present(const char* geomDir);
 // PORT (#455): the retail region whose arm a per-car table takes for this car:
 // `region` itself, or under CARDB_REGION_ALL 0 (US), or 1 (Europe) for a car
 // region 0 does not ship.
