@@ -234,7 +234,7 @@ Já tem a pasta `sdmc:/nfsu2` funcionando?
 ### Opção 2 — Instalação do Zero (Windows — Interface Gráfica)
 
 1. **Converta os arquivos da sua cópia de PC para o cartão SD:**
-   - **Recomendado:** Baixe o `NFSU2-3DS-Tools.zip` na [release v1.0.1 do Octoblimp](https://github.com/Octoblimp/NFSU2-3DS/releases) (já vem com `ffmpeg.exe`, `vgmstream`, `dspenc` e `tex3ds` prontos), **ou** clone este repositório com **Git LFS** instalado e abra [`PC Apps/NFSU2-3DS Tools`](PC%20Apps/NFSU2-3DS%20Tools).
+   - **Recomendado:** Baixe o `NFSU2-3DS-Tools.zip` na [release mais recente do Octoblimp](https://github.com/Octoblimp/NFSU2-3DS/releases/latest) (já vem com `ffmpeg.exe`, `vgmstream`, `dspenc` e `tex3ds` prontos), **ou** clone este repositório com **Git LFS** instalado e abra [`PC Apps/NFSU2-3DS Tools`](PC%20Apps/NFSU2-3DS%20Tools).
      > [!NOTE]
      > O `ffmpeg.exe` é versionado com Git LFS, então o "Download ZIP" do GitHub traz apenas um ponteiro pequeno. Use o ZIP das ferramentas, clone com Git LFS ou tenha o `ffmpeg` (com `libx264`) no `PATH`.
    - Abra o **NFSU2-3DS Data Setup** (`NFSU2-3DS Data Setup.exe`).
@@ -406,6 +406,8 @@ python tools/build_apps.py
 ## Reportando Bugs
 
 Adicione `DebugLogging=1` ao `sdmc:/nfsu2_config.txt`, reproduza o problema e envie `sdmc:/nfsu2_debug.txt` junto com o crash dump do Luma3DS (se travou) e a versão/commit testada.
+
+Abra o relato nas [Issues](https://github.com/MBaliver/NFSU2-3DSUI/issues/new/choose) deste fork; o formulário de bug pede tudo isso.
 
 ---
 

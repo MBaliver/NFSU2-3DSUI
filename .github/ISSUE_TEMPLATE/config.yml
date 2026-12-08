@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Bug in the game itself (also happens on the upstream build)
+    url: https://github.com/Octoblimp/NFSU2-3DS/issues
+    about: Gameplay, data setup or engine bugs that are not about this fork's touch-screen UI can go to the original port.

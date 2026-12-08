@@ -234,7 +234,7 @@ Already have a working `sdmc:/nfsu2` folder?
 ### Option 2 — First-Time Setup (Windows GUI)
 
 1. **Convert your PC game files to the SD card:**
-   - **Recommended:** Grab `NFSU2-3DS-Tools.zip` from [Octoblimp's v1.0.1 release](https://github.com/Octoblimp/NFSU2-3DS/releases) (bundles `ffmpeg.exe`, `vgmstream`, `dspenc`, and `tex3ds` — nothing to install), **or** clone this repo with **Git LFS** and open [`PC Apps/NFSU2-3DS Tools`](PC%20Apps/NFSU2-3DS%20Tools).
+   - **Recommended:** Grab `NFSU2-3DS-Tools.zip` from [Octoblimp's latest release](https://github.com/Octoblimp/NFSU2-3DS/releases/latest) (bundles `ffmpeg.exe`, `vgmstream`, `dspenc`, and `tex3ds` — nothing to install), **or** clone this repo with **Git LFS** and open [`PC Apps/NFSU2-3DS Tools`](PC%20Apps/NFSU2-3DS%20Tools).
      > [!NOTE]
      > `ffmpeg.exe` is tracked with Git LFS, so GitHub's "Download ZIP" only contains a small pointer file. Use the Tools zip, clone with Git LFS, or have `ffmpeg` (with `libx264`) on your `PATH`.
    - Open **NFSU2-3DS Data Setup** (`NFSU2-3DS Data Setup.exe`).
@@ -406,6 +406,8 @@ python tools/build_apps.py
 ## Reporting a Bug
 
 Add `DebugLogging=1` to `sdmc:/nfsu2_config.txt`, reproduce the issue, and share `sdmc:/nfsu2_debug.txt` along with any Luma3DS crash dump and the release/commit you tested.
+
+Report it in this fork's [Issues](https://github.com/MBaliver/NFSU2-3DSUI/issues/new/choose); the bug form asks for all of the above.
 
 ---
 

@@ -1,0 +1,54 @@
+name: Bug report
+description: Something broke or looks wrong in the NFSU2-3DS UI/UX fork
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release tag (e.g. v1.0.3-ui.1) or commit you installed.
+    validations:
+      required: true
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options:
+        - New 3DS
+        - New 3DS XL
+        - New 2DS XL
+        - Old 3DS / 3DS XL / 2DS
+        - Emulator (Azahar/other)
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Installed as
+      options:
+        - CIA (HOME Menu)
+        - 3DSX (Homebrew Launcher)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you saw. Screen and menu names help.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Debug log
+      description: Add `DebugLogging=1` to `sdmc:/nfsu2_config.txt`, reproduce, then attach `sdmc:/nfsu2_debug.txt` (drag the file here).
+  - type: textarea
+    id: crash
+    attributes:
+      label: Luma3DS crash dump
+      description: If the console crashed, attach the newest file from `sdmc:/luma/dumps/arm11/`.
+  - type: textarea
+    id: media
+    attributes:
+      label: Photo or screenshot
+      description: Optional, but a photo of the screen helps a lot with UI bugs.

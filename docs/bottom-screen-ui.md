@@ -341,8 +341,10 @@ screen's top half (the stats plate over the car) keeps its own widgets, and
 the old overlays (`drawCarSelect`, `drawBodyShopParts`, `drawLanLegend`, the
 performance parts list) stand down while a skin is live.
 
-Not in scope: pause, post-race, sponsor, loading, splash and the top-screen
-HUD, which stay on the top screen.
+Post-race and sponsor screens were added later (0720062): their top screens
+are kit cards and the sponsor list is a 3x2 grid on the lower screen.
+Not in scope: pause, loading, splash and the top-screen HUD, which stay on
+the top screen.
 
 ## 12. Testing status
 
