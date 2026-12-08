@@ -321,7 +321,7 @@ Located at `sdmc:/nfsu2_config.txt` (or beside the `.3dsx`). Created automatical
 | --- | --- |
 | `GameDir=/nfsu2` | Path to the game data folder on the SD card (**required**). |
 | `Language=EN` | Boot language (`EN`, `FR`, `DE`, `IT`, `ES`, `NL`, `SV`, `DA`). Requires matching `LANGUAGES/<Name>.bin`. Also configurable per profile in *Options > Accessibility*. |
-| `Region=US` | Regional variant (`US`, `EU`, `KR`, `JP`, `TW`, `CN`, `TH`, or `ALL`). |
+| `Region=US` | Regional variant (`US`, `EU`, `KR`, `JP`, `TW`, `CN`, `TH`, or `ALL`). The first boot writes `EU` when the data on the SD is a UK/EU install's (`CORSA` present, no `CIVIC`), otherwise `US`. |
 | `Mods=CarPack,HudSkin` | Comma-separated mod load order from `mods/` (`Mods=off` disables all; omitted loads all). |
 | `HwVideo=0` | Decode movies on CPU (software VP6) instead of New 3DS MVD hardware. |
 | `DebugLogging=1` | Write diagnostic log to `sdmc:/nfsu2_debug.txt` (off by default). |

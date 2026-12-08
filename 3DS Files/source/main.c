@@ -154,7 +154,8 @@ static bool g_uiFontIsGame = false;
 //     sit in the same directory as the .3dsx itself, since a .3dsx has no
 //     title-owned storage of its own.
 // With no config there, the first run writes one (#449): GameDir=/nfsu2 for
-// the CIA, GameDir=/3ds/nfsu2 for the .3dsx, and Region=US. An existing
+// the CIA, GameDir=/3ds/nfsu2 for the .3dsx, and Region=EU when the cars there
+// are a UK/EU install's, else Region=US (firstRunRegion). An existing
 // config is never touched.
 // See loadConfig() below. The boot sequence implemented so far: the real EA
 // boot-logo audio (extracted from PC Files/MOVIES/ealogo.vp6, video not yet
@@ -1035,12 +1036,27 @@ static const char* defaultGameDir(bool homebrew) {
 	return homebrew ? "/3ds/nfsu2" : "/nfsu2";
 }
 
+// The first-run Region, read off the cars Data Setup packed into the default
+// GameDir: a UK/EU install ships CORSA and no CIVIC (a US one the reverse), so
+// that pair names it. Anything else -- no data yet, or a US copy with the
+// European cars added -- keeps retail PC's US.
+static const char* firstRunRegion(bool homebrew) {
+	char p[128];
+	struct stat st;
+	snprintf(p, sizeof(p), "sdmc:%s/CARS/CORSA.nfsc", defaultGameDir(homebrew));
+	const bool corsa = stat(p, &st) == 0;
+	snprintf(p, sizeof(p), "sdmc:%s/CARS/CIVIC.nfsc", defaultGameDir(homebrew));
+	const bool civic = stat(p, &st) == 0;
+	return corsa && !civic ? "EU" : "US";
+}
+
 // #449: the first-run config -- the two lines the user asked for, nothing
 // else, so the file reads as what it is. False when the card would not take it.
 static bool writeDefaultConfig(const char* path, bool homebrew) {
 	FILE* w = fopen(path, "w");
 	if (!w) return false;
-	int ok = fprintf(w, "GameDir=%s\nRegion=US\n", defaultGameDir(homebrew));
+	int ok = fprintf(w, "GameDir=%s\nRegion=%s\n", defaultGameDir(homebrew),
+		firstRunRegion(homebrew));
 	return fclose(w) == 0 && ok > 0;
 }
 
@@ -1210,8 +1226,8 @@ static bool loadConfig(int argc, char** argv, Config* out) {
 			return false;
 		}
 		out->created = true;
-		snprintf(b, sizeof(b), "config: first run -- wrote %s (GameDir=%s, Region=US)",
-			configPath, defaultGameDir(envIsHomebrew()));
+		snprintf(b, sizeof(b), "config: first run -- wrote %s (GameDir=%s, Region=%s)",
+			configPath, defaultGameDir(envIsHomebrew()), firstRunRegion(envIsHomebrew()));
 		dlog(b);
 	}
 
@@ -56569,8 +56585,8 @@ static bool buildSetupMessage(const Config* cfg, bool haveAudioHw, char* out, si
 		break;
 	case CONFIG_GAMEDIR_MISSING:
 		if (cfg->created)
-			SETUP_APPEND("First run: made\n  %s\nwith GameDir=%s and Region=US.\n", cfg->path,
-				cfg->gameDir);
+			SETUP_APPEND("First run: made\n  %s\nwith GameDir=%s and Region=%s.\n", cfg->path,
+				cfg->gameDir, cfg->region == 1 ? "EU" : "US");
 		SETUP_APPEND("GameDir=%s, but there is no folder\n  sdmc:%s\n"
 			"on the SD card. Copy the game data there, or fix the GameDir line.\n\n",
 			cfg->gameDir, cfg->gameDir);
