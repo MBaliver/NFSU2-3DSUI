@@ -8,6 +8,9 @@
   <a href="https://github.com/MBaliver/NFSU2-3DSUI/releases/latest">
     <img src="https://img.shields.io/github/v/release/MBaliver/NFSU2-3DSUI?label=Download%20.CIA&style=for-the-badge&color=9FD64E&labelColor=14171C" alt="Download Latest Release">
   </a>
+  <a href="https://mbaliver.github.io/NFSU2-3DSUI/">
+    <img src="https://img.shields.io/badge/Website-mbaliver.github.io%2FNFSU2--3DSUI-9FD64E?style=for-the-badge&labelColor=14171C" alt="Project website">
+  </a>
   <img src="https://img.shields.io/badge/Platform-New%203DS%20%2F%202DS%20XL-2A3038?style=for-the-badge&labelColor=14171C" alt="New 3DS Only">
   <a href="https://github.com/Octoblimp/NFSU2-3DS">
     <img src="https://img.shields.io/badge/Upstream-Octoblimp%20v1.0.3-2A3038?style=for-the-badge&labelColor=14171C" alt="Based on Octoblimp v1.0.3">
