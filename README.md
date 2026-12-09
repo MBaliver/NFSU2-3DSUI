@@ -222,6 +222,16 @@ Everything below lives inside the 3DS executable while preserving full compatibi
 
 ## How to Play (Installation)
 
+<table>
+  <tr>
+    <td width="200" align="center"><img src="docs/screenshots/qr-cia.png" width="180" alt="QR code for FBI: the latest NFSU2-3DS.cia"></td>
+    <td>
+      <strong>Install the CIA over Wi-Fi:</strong> in FBI, open <em>Remote Install</em> &gt; <em>Scan QR Code</em> and scan this code to download and install the latest <code>NFSU2-3DS.cia</code>.<br><br>
+      <strong>⚠️ The CIA is not the full game.</strong> It is only the program (about 3 MB). The cars, tracks, music and videos come from your own PC copy: you still have to build the game data into <code>sdmc:/nfsu2</code> (Option 2 or 3 below), unless you already have it from Octoblimp's port. Without it, the game opens on a screen that lists the missing files.
+    </td>
+  </tr>
+</table>
+
 ### Option 1 — Upgrading from Octoblimp's NFSU2-3DS
 
 Already have a working `sdmc:/nfsu2` folder?

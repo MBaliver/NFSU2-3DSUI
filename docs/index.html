@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NFSU2-3DS UI/UX Fork for New Nintendo 3DS</title>
+<meta name="description" content="A touch-screen UI/UX fork of the unofficial native New 3DS port of Need for Speed: Underground 2.">
+<link rel="canonical" href="https://mbaliver.github.io/NFSU2-3DSUI/">
+<meta name="theme-color" content="#14171c">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NFSU2-3DSUI">
+<meta property="og:url" content="https://mbaliver.github.io/NFSU2-3DSUI/">
+<meta property="og:title" content="NFSU2-3DS UI/UX Fork for New Nintendo 3DS">
+<meta property="og:description" content="The PC game running natively on the New 3DS, with a redesigned touch screen: GPS minimap, world map, pause and post-race menus, 8 languages.">
+<meta property="og:image" content="https://mbaliver.github.io/NFSU2-3DSUI/screenshots/hero-showcase.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="540">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://mbaliver.github.io/NFSU2-3DSUI/screenshots/hero-showcase.png">
+<style>
+  :root {
+    --bg: #14171c;
+    --bg-2: #1c2027;
+    --panel: #232830;
+    --line: #353c47;
+    --text: #e8ecf1;
+    --text-soft: #a7b0bc;
+    --green: #9fd64e;
+    --amber: #f2b33d;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  a { color: var(--green); }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+  h1, h2, h3 { line-height: 1.2; margin: 0; }
+  h2 { font-size: 1.7rem; }
+  h2::after { content: ""; display: block; width: 64px; height: 4px; margin-top: 12px; background: var(--green); transform: skewX(-20deg); }
+  section { padding: 56px 0 8px; }
+  .lead { color: var(--text-soft); max-width: 64ch; }
+
+  /* ---------- hero ---------- */
+  header { background: linear-gradient(180deg, #0d0f13, var(--bg)); border-bottom: 1px solid var(--line); }
+  .hero { padding: 48px 20px 40px; }
+  .eyebrow {
+    display: inline-block; padding: 3px 10px; margin-bottom: 18px;
+    border: 1px solid var(--green); border-radius: 4px; color: var(--green);
+    font-size: .8rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
+  }
+  h1 { font-size: clamp(2rem, 5vw, 3.1rem); font-style: italic; letter-spacing: -.01em; }
+  h1 span { display: block; font-size: .5em; font-style: normal; font-weight: 600; color: var(--text-soft); margin-top: 10px; }
+  .hero p { color: var(--text-soft); max-width: 60ch; margin: 20px 0 26px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn {
+    display: inline-block; padding: 12px 20px; border-radius: 6px; font-weight: 700; text-decoration: none;
+    border: 1px solid var(--line); color: var(--text); background: var(--panel);
+  }
+  .btn.primary { background: var(--green); color: #14171c; border-color: var(--green); }
+  .btn:hover, .btn:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+  .hero-shot { display: block; width: 100%; height: auto; margin-top: 36px; border-radius: 10px; border: 1px solid var(--line); }
+  .tested { margin-top: 22px; font-size: .92rem; color: var(--text-soft); }
+  .tested strong { color: var(--text); }
+
+  /* ---------- viewer ---------- */
+  .viewer { display: grid; grid-template-columns: auto 1fr; gap: 32px; align-items: start; margin-top: 28px; }
+  .shot img { display: block; width: 428px; max-width: 100%; height: auto; border-radius: 8px; }
+  .tabs { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+  .tab {
+    display: block; width: 100%; text-align: left; cursor: pointer; padding: 10px 14px; border-radius: 6px;
+    background: var(--bg-2); border: 1px solid var(--line); color: var(--text); font: inherit;
+  }
+  .tab b { display: block; }
+  .tab small { color: var(--text-soft); font-size: .86rem; }
+  .tab[aria-selected="true"] { background: var(--panel); border-color: var(--green); box-shadow: inset 3px 0 0 var(--green); }
+  .tab:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+
+  /* ---------- features ---------- */
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 28px; }
+  .card { background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; }
+  .card h3 { font-size: 1.05rem; margin-bottom: 6px; }
+  .card p { margin: 0; color: var(--text-soft); font-size: .95rem; }
+
+  /* ---------- install ---------- */
+  ul.req { margin: 18px 0 0; padding-left: 1.2em; color: var(--text-soft); }
+  ul.req li { margin: 4px 0; }
+  ul.req b { color: var(--text); }
+  ol.steps { counter-reset: s; list-style: none; padding: 0; margin: 28px 0 0; display: grid; gap: 14px; }
+  ol.steps > li {
+    counter-increment: s; position: relative;
+    background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px 16px 64px;
+    min-width: 0;
+  }
+  ol.steps p, ul.req li { overflow-wrap: anywhere; }
+  ol.steps > li::before {
+    content: counter(s); position: absolute; left: 18px; top: 16px; width: 30px; height: 30px; border-radius: 50%;
+    background: var(--green); color: #14171c; font-weight: 700; text-align: center; line-height: 30px;
+  }
+  ol.steps p { margin: 6px 0 0; color: var(--text-soft); }
+  ol.steps b { color: var(--text); }
+  code, pre { font: .9em/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  code { background: var(--panel); padding: 1px 5px; border-radius: 3px; color: var(--text); }
+  pre { background: #0d0f13; border: 1px solid var(--line); padding: 12px 14px; border-radius: 6px; overflow-x: auto; margin: 10px 0 0; }
+  pre code { background: none; padding: 0; }
+  .os { margin-top: 10px; }
+  .os b { display: inline-block; min-width: 10ch; }
+
+  .qr { display: flex; flex-wrap: wrap; gap: 22px; align-items: flex-start; margin-top: 16px; }
+  .qr img { background: #fff; border-radius: 6px; padding: 4px; image-rendering: pixelated; flex: none; }
+  .qr .text { flex: 1 1 280px; }
+  .qr .text > p { margin: 0 0 12px; }
+  .warn {
+    border: 1px solid var(--amber); border-left-width: 5px; border-radius: 6px;
+    background: rgba(242, 179, 61, .08); padding: 12px 16px; color: var(--text);
+  }
+  .warn strong { color: var(--amber); }
+  .warn p { margin: 6px 0 0; color: var(--text-soft); }
+
+  table { border-collapse: collapse; width: 100%; margin-top: 24px; background: var(--bg-2); }
+  th, td { text-align: left; padding: 10px 14px; border: 1px solid var(--line); }
+  th { background: var(--panel); }
+
+  footer { margin-top: 64px; padding: 28px 0 40px; border-top: 1px solid var(--line); color: var(--text-soft); font-size: .9rem; }
+
+  @media (max-width: 860px) {
+    .viewer { grid-template-columns: 1fr; }
+    .shot { justify-self: center; }
+    .tabs { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    .tab small { display: none; }
+    ol.steps > li { padding: 56px 16px 16px; }
+    .qr img { margin: 0 auto; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap hero">
+    <div class="eyebrow">v1.0.3-ui.1 · New 3DS homebrew</div>
+    <h1>Need for Speed: Underground 2 <span>UI/UX fork of the native New 3DS port, rebuilt around the touch screen</span></h1>
+    <p>A fork of <a href="https://github.com/Octoblimp/NFSU2-3DS">Octoblimp's NFSU2-3DS</a>, the PC game reimplemented
+       in C and running natively on the console. This fork redesigns the bottom screen: a GPS minimap that follows the
+       roads, a touch world map, pause, post-race and replay menus, 8 languages and accessibility options.</p>
+    <div class="buttons">
+      <a class="btn primary" href="https://github.com/MBaliver/NFSU2-3DSUI/releases/latest">Download the CIA</a>
+      <a class="btn" href="#install">How to install</a>
+      <a class="btn" href="https://github.com/MBaliver/NFSU2-3DSUI">Source on GitHub</a>
+    </div>
+    <p class="tested"><strong>New 3DS, New 3DS XL and New 2DS XL only.</strong>
+       You need your own PC copy of the game: no game data is included.</p>
+    <img class="hero-shot" src="screenshots/hero-showcase.png" width="1280" height="540"
+      alt="Title screen with the Resume Career card, Free Roam with the GPS minimap, and the World Map">
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section id="screens">
+    <h2>The bottom screen, redesigned</h2>
+    <p class="lead">Real captures from a console. Pick a screen:</p>
+    <div class="viewer">
+      <div class="shot"><img id="shot" src="screenshots/freeroam-gps.png" width="428" height="520"
+        alt="Free Roam GPS: full-screen minimap with a route that follows the roads"></div>
+      <div class="tabs" role="tablist" aria-label="Screens">
+        <button class="tab" role="tab" aria-selected="false" data-img="title-screen.png"><b>Title</b><small>Resume Career in one tap</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="main-menu.png"><b>Main Menu</b><small>Touch grid with an Options gear</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="garage-hub.png"><b>Garage</b><small>Seven tiles and a Bank footer</small></button>
+        <button class="tab" role="tab" aria-selected="true" data-img="freeroam-gps.png"><b>Free Roam GPS</b><small>Route follows the roads, with real distance</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="freeroam-marker-card.png"><b>Marker card</b><small>Tap a marker, then Set GPS</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="world-map.png"><b>World Map</b><small>Full-screen touch map</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="world-map-filters.png"><b>Map filters</b><small>Scrollable filter drawer</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="race-hud.png"><b>Race HUD</b><small>Expandable standings bar</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="event-engage.png"><b>Event</b><small>Track preview, prize and distance</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="pause-menu.png"><b>Pause</b><small>On the bottom screen</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="post-race-localized.png"><b>Post-race</b><small>Results in your language</small></button>
+        <button class="tab" role="tab" aria-selected="false" data-img="options-hub.png"><b>Options</b><small>Accessibility, controls, language</small></button>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <h2>What's in this fork</h2>
+    <div class="grid">
+      <div class="card"><h3>About 90 screens rebuilt</h3><p>Front-end and in-game screens redrawn for 320×240, with touch targets of at least 32 px.</p></div>
+      <div class="card"><h3>Road-following GPS</h3><p>A zoomable minimap with a route along the streets and the real distance to the target.</p></div>
+      <div class="card"><h3>Touch world map</h3><p>Tap any marker, see free-roam racers live, and filter by category.</p></div>
+      <div class="card"><h3>Faster to the road</h3><p>Resume Career from the title screen, and quicker loading into the world.</p></div>
+      <div class="card"><h3>8 languages</h3><p>English, French, German, Italian, Spanish, Dutch, Swedish and Danish, plus Large Text and High Contrast.</p></div>
+      <div class="card"><h3>3DS controls</h3><p>Motion steering, drag shifting on <code>ZL</code> / <code>ZR</code>, and C-Stick free look.</p></div>
+      <div class="card"><h3>Your saves stay</h3><p>Works with an existing <code>sdmc:/nfsu2</code> folder and career saves from the upstream port.</p></div>
+    </div>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <p class="lead">You need:</p>
+    <ul class="req">
+      <li><b>A New 3DS, New 3DS XL or New 2DS XL</b> with <a href="https://3ds.hacks.guide/">custom firmware</a> (Luma3DS) and FBI.</li>
+      <li><b>Your own PC copy</b> of <em>Need for Speed: Underground 2</em> (the folder with <code>SPEED2.EXE</code>). Tested with the US version, patch 1.2.</li>
+      <li><b>About 2.6 GB</b> free on the SD card, and a PC to convert the game files once.</li>
+      <li><b>The DSP firmware</b> for sound: in Rosalina (<code>L</code> + Down + <code>SELECT</code>), open <em>Miscellaneous options</em> &gt; <em>Dump DSP firmware</em>.
+          The CIA reads <code>sdmc:/dspfirm.cdc</code>, so copy it to the root of the card if it is only in <code>/3ds</code>.</li>
+    </ul>
+
+    <ol class="steps">
+      <li><b>Build the game data from your PC copy</b>
+        <p>This converts your PC install into the <code>nfsu2</code> folder the 3DS reads. The first run takes a while.</p>
+        <p class="os"><b>Windows</b> Download <code>NFSU2-3DS-Tools.zip</code> from
+           <a href="https://github.com/Octoblimp/NFSU2-3DS/releases/latest">Octoblimp's latest release</a>, open
+           <em>NFSU2-3DS Data Setup</em>, pick your game folder, set the output to <code>nfsu2</code> at the root of the SD card
+           (for example <code>E:\nfsu2</code>) and click <em>Set up / update</em>.</p>
+        <p class="os"><b>Linux, macOS</b> With Python 3, <code>ffmpeg</code>, <code>vgmstream-cli</code>, <code>dspenc</code> and <code>tex3ds</code> installed:</p>
+        <pre><code>git clone https://github.com/MBaliver/NFSU2-3DSUI
+cd NFSU2-3DSUI
+pip install numpy Pillow lz4 pefile unicorn capstone
+python3 tools/stage.py --pc "/path/to/NFSU2" --gamedir "/path/to/sd/nfsu2"</code></pre>
+        <p>Already playing Octoblimp's port? Your <code>sdmc:/nfsu2</code> folder works as it is: skip to step 2.</p></li>
+      <li><b>Install the CIA and play</b>
+        <p>Get <code>NFSU2-3DS.cia</code> from the <a href="https://github.com/MBaliver/NFSU2-3DSUI/releases/latest">latest release</a>,
+           install it with FBI and start the game from the HOME Menu. Profiles and saves in <code>sdmc:/nfsu2</code> are kept.</p>
+        <div class="qr">
+          <img src="screenshots/qr-cia.png" width="180" height="180" alt="QR code for FBI: the latest NFSU2-3DS.cia">
+          <div class="text">
+            <p><b>No card reader?</b> In FBI, open <em>Remote Install</em> &gt; <em>Scan QR Code</em> and scan this code.
+               The console downloads and installs the latest CIA over Wi-Fi.</p>
+            <div class="warn" role="note">
+              <strong>The CIA is not the full game.</strong>
+              <p>It is only the program, about 3 MB. The cars, tracks, music and videos come from your own PC copy, so you
+                 still have to build the game data (step 1) and put the <code>nfsu2</code> folder on the SD card.
+                 Without it, the game opens on a screen that lists the missing files.</p>
+            </div>
+          </div>
+        </div></li>
+    </ol>
+  </section>
+
+  <section id="compatibility">
+    <h2>Compatibility</h2>
+    <table>
+      <tr><th>Console</th><th>Status</th></tr>
+      <tr><td>New Nintendo 3DS, New 3DS XL, New 2DS XL</td><td>Supported. Use the CIA: only the CIA gets the extended memory mode.</td></tr>
+      <tr><td>Nintendo 3DS, 3DS XL, 2DS</td><td>Not supported: not enough RAM or CPU.</td></tr>
+    </table>
+    <p class="lead">Found a bug? <a href="https://github.com/MBaliver/NFSU2-3DSUI/issues/new/choose">Open an issue</a>
+      and say which console and game version you use.</p>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    UI/UX fork by MBaliver, based on <a href="https://github.com/Octoblimp/NFSU2-3DS">NFSU2-3DS by Octoblimp</a>. GPLv3.
+    <em>Need for Speed: Underground 2</em> is © Electronic Arts. This is an unofficial fan project, not affiliated with or
+    endorsed by Electronic Arts or Nintendo. The game's data files are not distributed here.
+  </div>
+</footer>
+
+<script>
+  const shot = document.getElementById('shot');
+  const tabs = [...document.querySelectorAll('.tab')];
+  function select(tab) {
+    tabs.forEach(t => t.setAttribute('aria-selected', t === tab ? 'true' : 'false'));
+    shot.src = 'screenshots/' + tab.dataset.img;
+    shot.alt = tab.querySelector('b').textContent + ': ' + tab.querySelector('small').textContent;
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => select(tab));
+    tab.addEventListener('keydown', e => {
+      const d = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
+      if (!d) return;
+      e.preventDefault();
+      const next = tabs[(i + d + tabs.length) % tabs.length];
+      next.focus(); select(next);
+    });
+  });
+</script>
+</body>
+</html>

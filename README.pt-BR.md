@@ -222,6 +222,16 @@ Todas as melhorias abaixo ficam dentro do executável do 3DS, mantendo total com
 
 ## Como Jogar (Instalação)
 
+<table>
+  <tr>
+    <td width="200" align="center"><img src="docs/screenshots/qr-cia.png" width="180" alt="QR code para o FBI: o NFSU2-3DS.cia mais recente"></td>
+    <td>
+      <strong>Instale o CIA pelo Wi-Fi:</strong> no FBI, abra <em>Remote Install</em> &gt; <em>Scan QR Code</em> e leia este código para baixar e instalar o <code>NFSU2-3DS.cia</code> mais recente.<br><br>
+      <strong>⚠️ O CIA não é o jogo completo.</strong> Ele é só o programa (cerca de 3 MB). Os carros, pistas, músicas e vídeos vêm da sua própria cópia de PC: você ainda precisa gerar os dados do jogo em <code>sdmc:/nfsu2</code> (Opção 2 ou 3 abaixo), a menos que já os tenha do port do Octoblimp. Sem eles, o jogo abre numa tela que lista os arquivos que faltam.
+    </td>
+  </tr>
+</table>
+
 ### Opção 1 — Atualizando a partir do NFSU2-3DS do Octoblimp
 
 Já tem a pasta `sdmc:/nfsu2` funcionando?
