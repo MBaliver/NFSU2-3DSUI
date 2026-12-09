@@ -20,8 +20,8 @@
 // main.c owns the widgets, the strings, the textures, the dialogs and the pad.
 
 // WorldMapElementType: the legend's order, and Label[] in WorldMapWrapper's
-// "%s%d" widget names. 13 (showcase) is never placed here: the showcase zones
-// are not on the minimap either. 14 (AI racer) is not a zone element either:
+// "%s%d" widget names. 13 (showcase) takes the enterable showcases (zone type
+// 6) and the world challenges in the pile (15), the minimap's stars. 14 (AI racer) is not a zone element either:
 // the ctor (0x800D671C) adds an AICarWMElement for every AI car in the World
 // -- free roam's two encounter racers included -- and main.c's drawGameMap()
 // draws them straight from the cars, as it does the player's.

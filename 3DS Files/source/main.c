@@ -50406,7 +50406,7 @@ static void gameMapOpen(MenuState* m) {
 	}
 	GameMap* gm = &g_gameMap;
 	gamemap_init(gm, filter, g_careerStage, ox, oy, span, cx, cy, w, h);
-	int shops = 0, events = 0;
+	int shops = 0, events = 0, showcases = 0;
 	if (g_paths && g_shopsOk) {
 		// The pile's events, as the minimap takes them (worldRecalcUnlockedZones).
 		const TrackPathZone* seen[PILE_MAX_EVENTS];
@@ -50440,6 +50440,30 @@ static void gameMapOpen(MenuState* m) {
 					m->gmPoolCount) >= 0)
 				shops++;
 		}
+		// The showcases (magazine and DVD covers) and the world challenges,
+		// as worldRecalcUnlockedZones gives them their minimap star: a
+		// showcase whose zone IsShowcaseEnterable is zone type 6, a challenge
+		// in the pile at its start trigger type 15 (afx.h). Left out, a cover
+		// the SMS sends you to had a star on the HUD map but none here.
+		for (int i = 0; i < g_shops.showcaseCount && i < EVENTDB_MAX_SHOWCASES; i++) {
+			const ShowcaseRec* sc = &g_shops.showcases[i];
+			const TrackPathZone* z = careerShowcaseEnterable(sc)
+				? trackZoneByDataHandle(sc->triggerHandle) : NULL;
+			if (z && gamemap_add(gm, (z->bbMin[0] + z->bbMax[0]) * 0.5f,
+					(z->bbMin[1] + z->bbMax[1]) * 0.5f, 6, false, false, z,
+					m->gmPoolCount) >= 0)
+				showcases++;
+		}
+		for (int i = 0; !g_wc.active && i < g_shops.challengeCount && i < EVENTDB_MAX_CHALLENGES;
+				i++) {
+			const WorldChallengeRec* c = &g_shops.challenges[i];
+			const TrackPathZone* z = careerChallengeInPile(c)
+				? trackZoneByDataHandle(c->startHandle) : NULL;
+			if (z && gamemap_add(gm, (z->bbMin[0] + z->bbMax[0]) * 0.5f,
+					(z->bbMin[1] + z->bbMax[1]) * 0.5f, 15, false, false, z,
+					m->gmPoolCount) >= 0)
+				showcases++;
+		}
 	}
 	gamemap_setup(gm);
 	g_gmPlayer[0] = g_worldPos[0];
@@ -50451,8 +50475,8 @@ static void gameMapOpen(MenuState* m) {
 	m->screenW = SCREEN_BOT_W;
 	rebuildGameMapText(m);
 	char b[224];
-	snprintf(b, sizeof(b), "game map: %d event and %d shop zone(s), %d legend row(s), stage %d "
-		"(regions 0..%d), %d on the cursor, GPS %s%s", events, shops, gm->rowCount,
+	snprintf(b, sizeof(b), "game map: %d event, %d shop and %d showcase/challenge zone(s), %d legend row(s), "
+		"stage %d (regions 0..%d), %d on the cursor, GPS %s%s", events, shops, showcases, gm->rowCount,
 		g_careerStage, gm->maxSection, gm->cursorCount, idle ? "idle" : "running",
 		haveArt ? "" : ", NO map art");
 	dlog(b);
