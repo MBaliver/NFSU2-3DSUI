@@ -846,6 +846,12 @@ typedef enum {
 
 typedef struct {
 	char gameDir[256];
+	// Language=: which LANGUAGES/<name>.bin the text comes from ("" = English).
+	// buildGamePath() swaps it in for LANGUAGES/English.bin when the file is
+	// on the card, so every reader of the string table follows it.
+	char language[16];
+	bool languageSet;   // a Language= line was there (the boot picker's first run)
+	bool languageAsk;   // Language=ASK: the boot picker every start
 	// Mods= (#320, modfs.h): which folders of GameDir/mods lay over the
 	// data, in order; modsSet false = no line, every folder in name order.
 	char mods[256];
@@ -1028,6 +1034,9 @@ static bool g_dbgTuneBdSweep;
 
 static bool loadConfig(int argc, char** argv, Config* out) {
 	out->gameDir[0] = '\0';
+	out->language[0] = '\0';
+	out->languageSet = false;
+	out->languageAsk = false;
 	out->mods[0] = '\0';
 	out->modsSet = false;
 	out->wirelessTest = 0;
@@ -1211,6 +1220,27 @@ static bool loadConfig(int argc, char** argv, Config* out) {
 		if (strcmp(key, "GameDir") == 0) {
 			strncpy(out->gameDir, val, sizeof(out->gameDir) - 1);
 			out->gameDir[sizeof(out->gameDir) - 1] = '\0';
+		} else if (strcasecmp(key, "Language") == 0) {
+			// The PC's LANGUAGES/<name>.bin files, by name or by code. The
+			// fonts carry Latin-1, so the Asian tables are left out.
+			static const struct { const char* name; const char* file; } kLanguages[] = {
+				{ "EN", "" }, { "ENGLISH", "" },
+				{ "FR", "French" }, { "FRENCH", "French" }, { "FRANCAIS", "French" },
+				{ "DE", "German" }, { "GERMAN", "German" }, { "DEUTSCH", "German" },
+				{ "IT", "Italian" }, { "ITALIAN", "Italian" }, { "ITALIANO", "Italian" },
+				{ "ES", "Spanish" }, { "SPANISH", "Spanish" }, { "ESPANOL", "Spanish" },
+				{ "NL", "Dutch" }, { "DUTCH", "Dutch" }, { "NEDERLANDS", "Dutch" },
+				{ "SV", "Swedish" }, { "SWEDISH", "Swedish" },
+				{ "DA", "Danish" }, { "DANISH", "Danish" },
+			};
+			out->language[0] = '\0';
+			out->languageSet = true;
+			out->languageAsk = strcasecmp(val, "ASK") == 0;
+			for (size_t li = 0; li < sizeof(kLanguages) / sizeof(kLanguages[0]); li++)
+				if (strcasecmp(val, kLanguages[li].name) == 0) {
+					snprintf(out->language, sizeof(out->language), "%s", kLanguages[li].file);
+					break;
+				}
 		} else if (strcmp(key, "Mods") == 0) {
 			snprintf(out->mods, sizeof(out->mods), "%s", val);
 			out->modsSet = true;
@@ -1699,6 +1729,14 @@ static bool buildGamePath(const Config* cfg, const char* relPath, char* out, siz
 	if (cfg->gameDir[0] == '\0') return false;
 	size_t len = strlen(cfg->gameDir);
 	bool needsSlash = (len > 0 && cfg->gameDir[len - 1] != '/');
+	// Language=: the chosen table in English.bin's place, when it is on the card.
+	if (cfg->language[0] != '\0' && strcmp(relPath, "LANGUAGES/English.bin") == 0) {
+		struct stat st;
+		snprintf(out, outSize, "sdmc:%s%sLANGUAGES/%s.bin", cfg->gameDir, needsSlash ? "/" : "",
+			cfg->language);
+		if (stat(out, &st) == 0 && S_ISREG(st.st_mode))
+			return true;
+	}
 	snprintf(out, outSize, "sdmc:%s%s%s", cfg->gameDir, needsSlash ? "/" : "", relPath);
 	return true;
 }
@@ -30570,6 +30608,81 @@ static int modeRowImageTint(const MenuState* m, int i, u32* rgba) {
 	return 0;
 }
 
+// PORT (the user, 2026-11-14): a translated string can be wider than the
+// English one its screen was laid out for, and the panel's scissor
+// (menuClipBegin()) then cuts it off at the screen's edge. This narrows it to
+// what is left between its anchor and the panel's edge -- horizontally only,
+// so its line height and the layout around it stay as they are. A string that
+// already fits, or whose anchor is off the panel, comes back untouched.
+static float menuFitTextX(const MenuState* m, const C2D_Text* t, u32 align, float x,
+		float scaleX, float scaleY) {
+	float lo = menuX(m, -MENU_REF_W * 0.5f), hi = menuX(m, MENU_REF_W * 0.5f);
+	if (lo < 0.0f)
+		lo = 0.0f;
+	if (hi > m->screenW)
+		hi = m->screenW;
+	lo += 2.0f;
+	hi -= 2.0f;
+	if (x < lo || x > hi || scaleX <= 0.0f)
+		return scaleX;
+	float tw = 0.0f, th = 0.0f;
+	textDims(t, scaleX, scaleY, &tw, &th);
+	const float avail = align == C2D_AlignCenter ? 2.0f * fminf(x - lo, hi - x)
+		: align == C2D_AlignRight ? x - lo : hi - x;
+	if (tw <= avail || avail < 8.0f || tw <= 0.0f)
+		return scaleX;
+	return scaleX * avail / tw;
+}
+
+// PORT (the user, 2026-11-14): a button badge sits in its own slot just left
+// of the word it goes with (drawMenu()'s pad-glyph arm). A translated word
+// that is centred or right-justified grows leftwards when it is longer than
+// the English one, and ran under the badge -- "Ouvrir" drew as "uvrir". Such
+// a word starts just right of the badge instead, running right from there,
+// narrowed only if it would pass the panel's edge.
+static void menuAvoidPadGlyph(const MenuState* m, int i, u32* align, float* x, float top,
+		float th, float* scaleX, float scaleY) {
+	float tw = 0.0f, h = 0.0f;
+	textDims(&m->texts[i], *scaleX, scaleY, &tw, &h);
+	if (tw <= 0.0f)
+		return;
+	const float left = *align == C2D_AlignCenter ? *x - tw * 0.5f
+		: *align == C2D_AlignRight ? *x - tw : *x;
+	for (int k = 0; k < m->padGlyphCount; k++) {
+		const int j = m->padGlyphIdx[k];
+		if (j == i || j < 0 || j >= m->screen.widgetCount)
+			continue;
+		// The badge's box, placed exactly as drawMenu() places it.
+		const FngWidget* wj = &m->screen.widgets[j];
+		float gh = menuTextScaleRaw(m, wj) * m->groupScaleY[j] * g_fontUnitPx;
+		if (gh < 8.0f)
+			gh = 8.0f;
+		const float r = gh * 0.5f;
+		const float gx = menuX(m, m->worldPosX[j]), gy = menuWidgetY(m, j);
+		const u32 just = wj->hasJustify ? wj->justify : 0x5u;
+		const float cx = (just & 0x2u) ? gx - r : (just & 0x1u) ? gx : gx + r;
+		const float cy = (just & 0x4u) ? gy : (just & 0x8u) ? gy - r : gy + r;
+		if (cy + r < top || cy - r > top + th)
+			continue;              // on another line
+		if (cx >= left + tw * 0.5f)
+			continue;              // right of the word, not before it
+		const float edge = cx + r + 3.0f;
+		if (left >= edge)
+			continue;              // already clear of it
+		float hi = menuX(m, MENU_REF_W * 0.5f);
+		if (hi > m->screenW)
+			hi = m->screenW;
+		const float avail = hi - 2.0f - edge;
+		if (avail < 8.0f)
+			return;
+		if (tw > avail)
+			*scaleX *= avail / tw;
+		*align = C2D_AlignLeft;
+		*x = edge;
+		return;
+	}
+}
+
 static void drawMenu(const MenuState* m, int animFrame) {
 	const u64 now = osGetTime();
 	for (int oi = 0; oi < m->screen.widgetCount; oi++) {
@@ -31106,6 +31219,10 @@ static void drawMenu(const MenuState* m, int animFrame) {
 			u32 align = (just & 0x2u) ? C2D_AlignRight
 				: (just & 0x1u) ? C2D_AlignCenter
 				: C2D_AlignLeft;
+			// A one-line string kept inside the panel (menuFitTextX()); a
+			// wrapped one was already fitted to its box by computeTextWrap().
+			if (!wrapped && m->lineCount[i] <= 1)
+				textScaleX = menuFitTextX(m, &m->texts[i], align, x, textScaleX, textScale);
 			// With the game font, lines step by its pitch and the height the
 			// justification below works from is RenderString's own
 			// (0x8014c2c0): a string justified on 0x1 or 0x4 is its line count
@@ -31162,6 +31279,10 @@ static void drawMenu(const MenuState* m, int animFrame) {
 				}
 				x += gw * 2.4f;
 			}
+			// Clear of a button badge before it (menuAvoidPadGlyph()).
+			if (!wrapped && m->lineCount[i] <= 1 && m->padGlyphCount > 0 &&
+					!menuTurnedText(m, i))
+				menuAvoidPadGlyph(m, i, &align, &x, drawY, th, &textScaleX, textScale);
 			if (ff && m->lineCount[i] > 1) {
 				for (int k = 0; k < m->lineCount[i]; k++)
 					menuDrawTextXY(&m->linePool[m->lineFirst[i] + k], align, x,
@@ -49035,6 +49156,27 @@ static void gameMapOpen(MenuState* m) {
 					m->gmPoolCount) >= 0)
 				shops++;
 		}
+		// The showcases (magazine / DVD covers, zone type 6) and the world
+		// challenges' starts (15), both SHOWCASE elements (GetTranslatedZoneType):
+		// the ctor walks the same unlocked zones RecalcUnlockedZones gives the
+		// minimap, which marks both (#268 K). Left out here, a cover's "head to
+		// the star on the map" had no star on this screen and nothing to GPS to.
+		for (int i = 0; i < g_shops.showcaseCount && i < EVENTDB_MAX_SHOWCASES; i++) {
+			const ShowcaseRec* sc = &g_shops.showcases[i];
+			const TrackPathZone* z = careerShowcaseEnterable(sc)
+				? trackZoneByDataHandle(sc->triggerHandle) : NULL;
+			if (z && gamemap_add(gm, (z->bbMin[0] + z->bbMax[0]) * 0.5f,
+					(z->bbMin[1] + z->bbMax[1]) * 0.5f, 6, true, false, z, m->gmPoolCount) >= 0)
+				events++;
+		}
+		for (int i = 0; i < g_shops.challengeCount && i < EVENTDB_MAX_CHALLENGES; i++) {
+			const WorldChallengeRec* c = &g_shops.challenges[i];
+			const TrackPathZone* z = careerChallengeInPile(c)
+				? trackZoneByDataHandle(c->startHandle) : NULL;
+			if (z && gamemap_add(gm, (z->bbMin[0] + z->bbMax[0]) * 0.5f,
+					(z->bbMin[1] + z->bbMax[1]) * 0.5f, 15, true, false, z, m->gmPoolCount) >= 0)
+				events++;
+		}
 	}
 	gamemap_setup(gm);
 	g_gmPlayer[0] = g_worldPos[0];
@@ -52989,6 +53131,22 @@ static bool tuneBackdropVp(C3D_Mtx* out) {
 	return true;
 }
 
+// The C-Stick's look round the car (worldCamera()): how fast it turns at full
+// tilt, in radians a second (about 170 degrees), how long it holds the angle
+// once the stick is let go before gliding back behind the car, in seconds,
+// and the same up and down: how fast it climbs, and the lowest and highest
+// the eye may stand over the car, as an angle up from the road (just over the
+// tarmac to nearly straight down from above).
+#define CAM_ORBIT_RATE   3.0f
+#define CAM_ORBIT_HOLD_S 2.0f
+#define CAM_PITCH_RATE   1.5f
+#define CAM_PITCH_MIN    0.05f
+#define CAM_PITCH_MAX    1.48f
+// Below this speed (m/s) the view is left where the stick put it, however long
+// -- a parked car can be looked round at leisure, as in GTA; moving, it
+// settles back behind the car after the hold.
+#define CAM_RETURN_SPEED 3.0f
+
 static void worldCamera(C3D_Mtx* out, float aspect) {
 	// The Camera option is read every frame, so a change on the pause menu's
 	// options takes at once, the way Player::ChangeCameraMover swaps movers.
@@ -53170,12 +53328,87 @@ static void worldCamera(C3D_Mtx* out, float aspect) {
 	// instead, but only when RunTimePlayerSettings+0xB is clear, and the one
 	// write to it is ResetToDefaults' 1 (0x80225804).
 	const float back = g_lookBack ? -1.0f : 1.0f;
+	// PORT (the user, 2026-11-14): the New 3DS's C-Stick looks round the car
+	// in the chase views. Across, it turns the camera about the car's vertical
+	// all the way round, as long as it is held -- pushed right, the eye goes
+	// round to the car's left and looks right, at up to CAM_ORBIT_RATE -- and
+	// the view stays where it was left for CAM_ORBIT_HOLD_S before gliding
+	// back behind the car the short way round. Up and down it does the same
+	// over the car -- the eye climbs or dips round it at up to CAM_PITCH_RATE,
+	// from just over the road to nearly overhead, and stays there for the
+	// same hold before settling back. Not over a look-back, and not while the
+	// C-Stick is the hydraulics' (hydJoyHandler(): a level on, the stick its
+	// button). On an old 3DS hidCstickRead() reads nothing, so nothing moves.
+	static float s_camOrbit = 0.0f, s_camPitch = 0.0f, s_camIdle = 0.0f;
+	{
+		float turn = 0.0f, climb = 0.0f;
+		const bool hydStick = hydLevel() != 0 && g_hyd.allowed &&
+			(!g_cfgMain || g_cfgMain->hydButton == 0);
+		if (outside && !g_lookBack && !hydStick) {
+			circlePosition cs;
+			hidCstickRead(&cs);
+			const float sx = clamp1((float)cs.dx / HYD_CSTICK_FULL);
+			const float sy = clamp1((float)cs.dy / HYD_CSTICK_FULL);
+			// A small dead zone, so a stick resting off-centre does not drift.
+			if (fabsf(sx) > 0.12f)
+				turn = -sx;
+			if (fabsf(sy) > 0.12f)
+				climb = sy;
+		}
+		if (turn != 0.0f || climb != 0.0f) {
+			s_camOrbit += turn * CAM_ORBIT_RATE * dt;
+			s_camPitch += climb * CAM_PITCH_RATE * dt;
+			s_camIdle = 0.0f;
+		} else {
+			s_camIdle += dt;
+			// Back behind the car once the hold is over (or at once outside
+			// the chase views); the angle is kept in -pi..pi, so this is the
+			// short way round.
+			if ((s_camIdle >= CAM_ORBIT_HOLD_S && fabsf(g_sim.speed) > CAM_RETURN_SPEED) ||
+					!outside || g_lookBack) {
+				const float back3 = clampTo(dt * 3.0f, 0.0f, 1.0f);
+				s_camOrbit += (0.0f - s_camOrbit) * back3;
+				s_camPitch += (0.0f - s_camPitch) * back3;
+			}
+		}
+		if (s_camOrbit > (float)M_PI)
+			s_camOrbit -= 2.0f * (float)M_PI;
+		else if (s_camOrbit < -(float)M_PI)
+			s_camOrbit += 2.0f * (float)M_PI;
+		if (fabsf(s_camOrbit) < 1e-4f)
+			s_camOrbit = 0.0f;
+		if (fabsf(s_camPitch) < 1e-4f)
+			s_camPitch = 0.0f;
+	}
+	const float oc = cosf(s_camOrbit), os = sinf(s_camOrbit);
 	float target[3];
-	for (int k = 0; k < 3; k++) {
-		g_camPos[k] = o[k] + back * (f[k] * g_chase.eye[0].val + l[k] * g_chase.eye[1].val) +
-			u[k] * g_chase.eye[2].val;
-		target[k] = o[k] + back * (f[k] * g_chase.look[0].val + l[k] * g_chase.look[1].val) +
-			u[k] * g_chase.look[2].val;
+	{
+		// Both offsets turned in the frame's forward/left plane.
+		const float ex = back * g_chase.eye[0].val, ey = back * g_chase.eye[1].val;
+		const float lx = back * g_chase.look[0].val, ly = back * g_chase.look[1].val;
+		float erx = ex * oc - ey * os, ery = ex * os + ey * oc;
+		const float lrx = lx * oc - ly * os, lry = lx * os + ly * oc;
+		float ez = g_chase.eye[2].val;
+		// The climb: the eye swung up or down round the car at its own
+		// distance, its angle over the road held between the two limits (and
+		// the climb with it, so the stick does not wind up past them).
+		if (s_camPitch != 0.0f) {
+			const float hd = sqrtf(erx * erx + ery * ery);
+			const float R = sqrtf(hd * hd + ez * ez);
+			if (hd > 1e-3f && R > 1e-3f) {
+				const float base = atan2f(ez, hd);
+				const float e = clampTo(base + s_camPitch, CAM_PITCH_MIN, CAM_PITCH_MAX);
+				s_camPitch = e - base;
+				const float kk = R * cosf(e) / hd;
+				erx *= kk;
+				ery *= kk;
+				ez = R * sinf(e);
+			}
+		}
+		for (int k = 0; k < 3; k++) {
+			g_camPos[k] = o[k] + f[k] * erx + l[k] * ery + u[k] * ez;
+			target[k] = o[k] + f[k] * lrx + l[k] * lry + u[k] * g_chase.look[2].val;
+		}
 	}
 	// A view on the car takes the car's own up (Update 0x80072460), so it rolls
 	// with the body; a chase view keeps its smoothed tip with z at 1.
@@ -59402,6 +59635,224 @@ static void lanFeInput(const Config* cfg, MenuState* m, MenuState* dlg, u32* kDo
 	}
 }
 
+// PORT: the boot language picker (the user's request, 2026-11-14). It runs
+// right after the config is read, before any language table is opened, so
+// nothing has to be reloaded and nothing else is in memory yet. Shown at
+// every start: with a Language= line it goes on by itself after 7 s unless a
+// button is pressed; with none yet, with Language=ASK or with SELECT held as
+// the game starts, it waits for a choice. Only the languages whose
+// LANGUAGES/<name>.bin is on the card are listed. The choice is written back
+// to nfsu2_config.txt as Language=<code> (not with ASK, which asks again).
+typedef struct { const char* code; const char* file; const char* name; } BootLang;
+static const BootLang kBootLangs[] = {
+	{ "EN", "English", "English" },
+	{ "FR", "French",  "Fran\xC3\xA7" "ais" },
+	{ "DE", "German",  "Deutsch" },
+	{ "IT", "Italian", "Italiano" },
+	{ "ES", "Spanish", "Espa\xC3\xB1" "ol" },
+	{ "NL", "Dutch",   "Nederlands" },
+	{ "SV", "Swedish", "Svenska" },
+	{ "DA", "Danish",  "Dansk" },
+};
+#define BOOT_LANG_COUNT ((int)(sizeof(kBootLangs) / sizeof(kBootLangs[0])))
+
+static bool bootLangOnCard(const Config* cfg, const char* file) {
+	char p[600];
+	struct stat st;
+	size_t len = strlen(cfg->gameDir);
+	snprintf(p, sizeof(p), "sdmc:%s%sLANGUAGES/%s.bin", cfg->gameDir,
+		(len > 0 && cfg->gameDir[len - 1] != '/') ? "/" : "", file);
+	return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// Rewrites the config with every active Language= line dropped (commented
+// ones stay) and Language=<code> at the end.
+static void bootLangSave(const Config* cfg, const char* code) {
+	char* buf = NULL;
+	size_t used = 0, cap = 0;
+	FILE* f = fopen(cfg->path, "r");
+	if (f) {
+		char line[512];
+		while (fgets(line, sizeof(line), f)) {
+			const char* k = line;
+			if ((u8)k[0] == 0xEF && (u8)k[1] == 0xBB && (u8)k[2] == 0xBF)
+				k += 3;
+			while (*k == ' ' || *k == '\t')
+				k++;
+			if (strncasecmp(k, "Language", 8) == 0) {
+				const char* e = k + 8;
+				while (*e == ' ' || *e == '\t')
+					e++;
+				if (*e == '=')
+					continue;
+			}
+			size_t n = strlen(line);
+			if (used + n + 1 > cap) {
+				size_t ncap = (used + n + 1) * 2 + 256;
+				char* nb = (char*)realloc(buf, ncap);
+				if (!nb) {
+					free(buf);
+					fclose(f);
+					dlog("language picker: out of memory, config left as it was");
+					return;
+				}
+				buf = nb;
+				cap = ncap;
+			}
+			memcpy(buf + used, line, n);
+			used += n;
+		}
+		fclose(f);
+	}
+	f = fopen(cfg->path, "w");
+	if (!f) {
+		free(buf);
+		dlog("language picker: could not write the config");
+		return;
+	}
+	if (used) {
+		fwrite(buf, 1, used, f);
+		if (buf[used - 1] != '\n')
+			fputs("\n", f);
+	}
+	fprintf(f, "Language=%s\n", code);
+	fclose(f);
+	free(buf);
+}
+
+// countdown: the menu goes on by itself after BOOT_LANG_WAIT_FRAMES with the
+// language unchanged, unless a button is pressed first.
+#define BOOT_LANG_WAIT_FRAMES 420   // 7 s at the panel's 60 Hz
+// The picker's look: a dark backdrop, the game's UI font (g_uiFont, the
+// frontend's Helvetica oblique) and the port's own mint accent (the colour
+// drawHudPicker() titles in). Change them here.
+#define BOOT_LANG_BG_TOP     C2D_Color32(16, 26, 46, 255)
+#define BOOT_LANG_BG_BOTTOM  C2D_Color32(2, 4, 10, 255)
+#define BOOT_LANG_ACCENT     C2D_Color32(138, 244, 202, 255)
+#define BOOT_LANG_ACCENT_DIM C2D_Color32(138, 244, 202, 80)
+#define BOOT_LANG_TEXT       C2D_Color32(235, 240, 245, 255)
+#define BOOT_LANG_TEXT_DIM   C2D_Color32(125, 140, 158, 255)
+#define BOOT_LANG_SEL_TEXT   C2D_Color32(8, 16, 24, 255)
+
+static void bootLangText(C2D_TextBuf buf, const char* s, float x, float y, float scale, u32 color) {
+	C2D_Text t;
+	if (!C2D_TextFontParse(&t, g_uiFont, buf, s))
+		return;
+	C2D_TextOptimize(&t);
+	C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, x, y, 0.6f, scale, scale, color);
+}
+
+// A bar leaning right like the frontend's oblique type: a parallelogram whose
+// top edge is `lean` px to the right of its bottom edge.
+static void bootLangBar(float x, float y, float w, float h, float lean, float z, u32 c) {
+	C2D_DrawTriangle(x + lean, y, c, x + w + lean, y, c, x, y + h, c, z);
+	C2D_DrawTriangle(x + w + lean, y, c, x + w, y + h, c, x, y + h, c, z);
+}
+
+// Drawn on the game's own render targets, after C2D_Init and the UI font,
+// before the retail fonts and the first language table are loaded.
+static void bootLanguagePicker(Config* cfg, bool countdown,
+		C3D_RenderTarget* top, C3D_RenderTarget* bottom) {
+	if (!top || !bottom)
+		return;
+	int avail[BOOT_LANG_COUNT];
+	int n = 0, sel = 0;
+	const char* cur = cfg->language[0] ? cfg->language : "English";
+	for (int i = 0; i < BOOT_LANG_COUNT; i++) {
+		if (!bootLangOnCard(cfg, kBootLangs[i].file))
+			continue;
+		if (strcmp(kBootLangs[i].file, cur) == 0)
+			sel = n;
+		avail[n++] = i;
+	}
+	if (n < 2) {
+		dlog("language picker: fewer than two language files on the card, skipped");
+		return;
+	}
+	C2D_TextBuf buf = C2D_TextBufNew(1024);
+	if (!buf) {
+		dlog("language picker: no text buffer, skipped");
+		return;
+	}
+	const int startSel = sel;
+	bool save = false;
+	int left = countdown ? BOOT_LANG_WAIT_FRAMES : -1;
+	// The list sits under the title, centred in what is left of the screen.
+	const float rowH = 20.0f;
+	const float listTop = 48.0f + (168.0f - rowH * (float)n) * 0.5f;
+	float barY = listTop + rowH * (float)sel;
+	while (aptMainLoop()) {
+		hidScanInput();
+		const u32 down = hidKeysDown();
+		if (down)
+			left = -1;   // a button stops the countdown
+		if (left == 0) {
+			sel = startSel;
+			save = !cfg->languageSet;
+			break;
+		}
+		const int secs = left > 0 ? (left + 59) / 60 : -1;
+		if (left > 0)
+			left--;
+		if (down & KEY_UP)
+			sel = (sel + n - 1) % n;
+		if (down & KEY_DOWN)
+			sel = (sel + 1) % n;
+		if (down & KEY_A) {
+			save = true;
+			break;
+		}
+		if (down & KEY_B) {
+			// Keep the language as it is; with no Language= line yet, write
+			// it so the picker does not wait for a choice every start.
+			sel = startSel;
+			save = !cfg->languageSet;
+			break;
+		}
+		// The highlight slides to the row rather than jumping.
+		barY += (listTop + rowH * (float)sel - barY) * 0.3f;
+
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		C2D_TextBufClear(buf);
+
+		C2D_TargetClear(top, BOOT_LANG_BG_BOTTOM);
+		C2D_SceneBegin(top);
+		C2D_DrawRectangle(0.0f, 0.0f, 0.1f, 400.0f, 240.0f,
+			BOOT_LANG_BG_TOP, BOOT_LANG_BG_TOP, BOOT_LANG_BG_BOTTOM, BOOT_LANG_BG_BOTTOM);
+		bootLangText(buf, "LANGUAGE", 200.0f, 12.0f, 0.9f, BOOT_LANG_ACCENT);
+		bootLangBar(60.0f, 38.0f, 280.0f, 2.0f, 0.0f, 0.2f, BOOT_LANG_ACCENT_DIM);
+		bootLangBar(120.0f, barY, 160.0f, rowH - 3.0f, 7.0f, 0.3f, BOOT_LANG_ACCENT);
+		for (int i = 0; i < n; i++)
+			bootLangText(buf, kBootLangs[avail[i]].name, 203.0f, listTop + rowH * (float)i,
+				0.7f, i == sel ? BOOT_LANG_SEL_TEXT : BOOT_LANG_TEXT);
+		if (secs > 0) {
+			char cd[64];
+			snprintf(cd, sizeof(cd), "Starting in %d s", secs);
+			bootLangText(buf, cd, 200.0f, 220.0f, 0.55f, BOOT_LANG_TEXT_DIM);
+		}
+
+		C2D_TargetClear(bottom, BOOT_LANG_BG_BOTTOM);
+		C2D_SceneBegin(bottom);
+		C2D_DrawRectangle(0.0f, 0.0f, 0.1f, 320.0f, 240.0f,
+			BOOT_LANG_BG_TOP, BOOT_LANG_BG_TOP, BOOT_LANG_BG_BOTTOM, BOOT_LANG_BG_BOTTOM);
+		bootLangText(buf, "Up / Down: choose", 160.0f, 82.0f, 0.65f, BOOT_LANG_TEXT);
+		bootLangText(buf, "A: confirm      B: cancel", 160.0f, 108.0f, 0.65f, BOOT_LANG_TEXT);
+		bootLangBar(40.0f, 140.0f, 240.0f, 2.0f, 0.0f, 0.2f, BOOT_LANG_ACCENT_DIM);
+		bootLangText(buf, "Need for Speed: Underground 2", 160.0f, 214.0f, 0.5f, BOOT_LANG_TEXT_DIM);
+
+		C3D_FrameEnd(0);
+	}
+	C2D_TextBufDelete(buf);
+	const BootLang* l = &kBootLangs[avail[sel]];
+	snprintf(cfg->language, sizeof(cfg->language), "%s",
+		strcmp(l->code, "EN") == 0 ? "" : l->file);
+	if (save && !cfg->languageAsk)
+		bootLangSave(cfg, l->code);
+	char b[96];
+	snprintf(b, sizeof(b), "language picker: %s%s", l->code, save && !cfg->languageAsk ? " (saved)" : "");
+	dlog(b);
+}
+
 int main(int argc, char* argv[])
 {
 	dbglog_init();
@@ -59445,6 +59896,13 @@ int main(int argc, char* argv[])
 		dbglog_exit();
 		gfxExit();
 		return 0;
+	}
+	// SELECT held as the game starts: the language picker waits for a choice
+	// (bootLanguagePicker(), run once the render targets exist below).
+	bool langSelectHeld = false;
+	if (haveConfig) {
+		hidScanInput();
+		langSelectHeld = (hidKeysHeld() & KEY_SELECT) != 0;
 	}
 	// The data mods (#320): indexed once, before the first asset is read.
 	if (haveConfig)
@@ -59783,7 +60241,6 @@ int main(int argc, char* argv[])
 			g_fontUnitPx, measured);
 		dlog(b);
 	}
-	loadRetailFonts(haveConfig ? &cfg : NULL);
 
 	// Both targets are built by hand rather than with C2D_CreateScreenTarget(),
 	// because that helper asks for no depth buffer and both screens now carry
@@ -59799,6 +60256,30 @@ int main(int argc, char* argv[])
 		C3D_RenderTargetCreate(240, 320, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
 	if (targetBottom)
 		C3D_RenderTargetSetOutput(targetBottom, GFX_BOTTOM, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
+	// The boot language picker, on these targets with the UI font: every start.
+	// With a language already chosen it waits 7 s and goes on by itself; the
+	// first time, with Language=ASK or with SELECT held, it waits for a choice.
+	// It runs before the retail fonts (loadRetailFonts() reads the language
+	// file) and before any screen's text; the one string read earlier, the
+	// unnamed profile's name, is read again when the language changed.
+	if (haveConfig) {
+		char langBefore[sizeof(cfg.language)];
+		snprintf(langBefore, sizeof(langBefore), "%s", cfg.language);
+		bootLanguagePicker(&cfg, cfg.languageSet && !cfg.languageAsk && !langSelectHeld,
+			targetTop, targetBottom);
+		if (strcmp(langBefore, cfg.language) != 0) {
+			char langPath[600];
+			LangTable lang;
+			if (buildGamePath(&cfg, "LANGUAGES/English.bin", langPath, sizeof(langPath)) &&
+					langbin_load(langPath, &lang)) {
+				const char* s = langbin_lookup(&lang, PROFILE_UNNAMED_STRING);
+				if (s)
+					langTextToUtf8(s, gProfile.name, sizeof(gProfile.name));
+				langbin_free(&lang);
+			}
+		}
+	}
+	loadRetailFonts(haveConfig ? &cfg : NULL);
 	// The world's right eye and its 2D's overlay (#326), before fe_post.c's and
 	// fe_cache.c's targets take the rest of the VRAM.
 	stereo_init(dlog, targetTop, DISPLAY_TRANSFER_FLAGS);
