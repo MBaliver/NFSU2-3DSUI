@@ -152,6 +152,11 @@ or, with a window, `tools/nfsu2_setup.pyw`.
 | D-Pad Right | SMS messages |
 | START | pause |
 
+On the New 3DS, the C-Stick looks around the car in the chase cameras (all
+the way round, and up to nearly overhead); the view settles back behind the
+car two seconds after you let go once you're moving. With hydraulics on the
+C-Stick, the stick works them instead while they are active.
+
 Every action but steering and pause can be moved to another button in
 Options > Controls, per profile. **Default Settings** puts the table above
 back and **Delete All Controls** clears every button.
@@ -165,13 +170,12 @@ the bottom screen can be used by touch as well.
 
 Options > Gameplay > **Bottom Screen** picks the touch screen's layout in the
 world. **Classic** is the bank above a round minimap. **3DS** fills the
-screen with the map: tap **+** / **-** to zoom, drag it or use the C-Stick
-to look around (it slides back to your car once you drive off), and a
+screen with the map: tap **+** / **-** to zoom, drag it to look around (it
+slides back to your car once you drive off), and a
 compass sits at the top. While the GPS is on, a bar at the bottom names the
 destination, points to it with the distance, and its **X** turns the GPS
 off. In races, 3DS puts your place, lap, times and the field on the left and
-the whole course on the right. With hydraulics on the C-Stick, the stick
-works them while they are active and pans the map otherwise.
+the whole course on the right.
 
 ## Local Wireless
 
@@ -196,12 +200,14 @@ at boot. Code mods (`.asi` plugins, `SPEED2.EXE` patches) can't run on the
 ## The config file
 
 `sdmc:/nfsu2_config.txt` (beside the `.3dsx` for the `.3dsx`) holds
-`Key=Value` lines; `#` starts a comment. The first start writes one, and
-the game never changes a config that is already there.
+`Key=Value` lines; `#` starts a comment. The first start writes one. The
+only line the game ever changes in it is `Language=`, when you pick a
+language at boot.
 
 | Line | What it does |
 | --- | --- |
 | `GameDir=/nfsu2` | the game data folder, from the SD card's root (required) |
+| `Language=FR` | the game's language: `EN`, `FR`, `DE`, `IT`, `ES`, `NL`, `SV` or `DA`, if its `LANGUAGES/<name>.bin` is in the game data folder (the apps copy every one your PC game has); English otherwise. With more than one on the card, a picker shows at boot and goes on by itself after 7 seconds; `Language=ASK`, or holding SELECT as the game starts, makes it wait for a choice |
 | `Region=US` | which region's version of the game to be: its cars, badges and cheat codes (see [Regions](#regions)) |
 | `Mods=CarPack,HudSkin` | which mods in `mods/` load, and in what order (`Mods=off` turns them all off); without the line, all of them load |
 | `HwVideo=0` | plays the movies on the CPU instead of the New 3DS's video hardware |

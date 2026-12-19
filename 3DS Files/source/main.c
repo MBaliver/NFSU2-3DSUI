@@ -56624,7 +56624,7 @@ static void drawWorldBankReward(C2D_TextBuf buf) {
 // PORT, the user's own (2026-11-22), the Gameplay page's Bottom Screen = 3DS.
 // Free roam: the map fills the touch screen; the bank sits on a plate in the
 // top-left corner, a compass (the heading, the minimap's own car arrow) in
-// the top centre, + and - on the right edge zoom, a drag or the C-stick pans
+// the top centre, + and - on the right edge zoom, a drag pans
 // and driving off eases the view back onto the car. While the GPS is engaged
 // a bar along the bottom names the destination with an arrow and the
 // distance to it, and its X stops the GPS. Races: the position, lap, times
@@ -56652,7 +56652,6 @@ static void drawWorldBankReward(C2D_TextBuf buf) {
 #define B3_ZOOM_STEP  1.5f
 #define B3_ZOOM_MAX   4.0f
 #define B3_PAN_MAX    4000.0f   // metres either way
-#define B3_CSTICK_PX  260.0f    // pixels a second at full deflection
 #define B3_RESET_MPS  4.0f      // driving faster than this ...
 #define B3_RESET_IDLE 0.6f      // ... this long after the last pan eases back
 #define B3_STATS_W    (BOTTOM_W - WBOT_RACE_MAP_W)
@@ -56669,7 +56668,7 @@ static struct {
 	float fitCx, fitCy, fitW, fitH;
 } g_b3 = { .zoomMul = 1.0f };
 // Set by the frame loop: the world is up with no menu over it, so the panel's
-// taps and the C-stick are the map's.
+// taps are the map's.
 static bool g_b3Live;
 
 static bool b3On(void) {
@@ -56740,8 +56739,8 @@ static void b3PanBy(float dx, float dy, float wpp, float mapAngle) {
 	if (g_b3.panY < -B3_PAN_MAX) g_b3.panY = -B3_PAN_MAX;
 }
 
-// The free-roam panel's input: + and -, the GPS bar's X, a drag, the C-stick
-// (when hydraulics do not have it), then the ease back onto the car.
+// The free-roam panel's input: + and -, the GPS bar's X, a drag, then the
+// ease back onto the car.
 static void b3FreeRoamInput(bool gpsBar, float mapAngle) {
 	const u64 now = osGetTime();
 	float dt = g_b3.lastMs ? (float)(now - g_b3.lastMs) * 0.001f : 0.0f;
@@ -56785,20 +56784,8 @@ static void b3FreeRoamInput(bool gpsBar, float mapAngle) {
 			panned = true;
 		} else
 			g_b3.dragging = false;
-		// The C-stick, unless it is the hydraulics' (#313) right now.
-		const bool hydHasStick = hydLevel() != 0 && g_hyd.allowed &&
-			(!g_cfgMain || g_cfgMain->hydButton == 0);
-		if (!hydHasStick && wpp > 0.0f && dt > 0.0f) {
-			circlePosition cs;
-			hidCstickRead(&cs);
-			const float sx = clamp1((float)cs.dx / HYD_CSTICK_FULL);
-			const float sy = clamp1((float)cs.dy / HYD_CSTICK_FULL);
-			if (fabsf(sx) > 0.15f || fabsf(sy) > 0.15f) {
-				// The stick moves the view, so the content goes the other way.
-				b3PanBy(-sx * B3_CSTICK_PX * dt, sy * B3_CSTICK_PX * dt, wpp, mapAngle);
-				panned = true;
-			}
-		}
+		// PORT (the user, 2026-12-19): the C-stick no longer pans this map; it
+		// looks round the car in every layout (worldCamera()).
 	}
 	g_b3.idle = panned ? 0.0f : g_b3.idle + dt;
 	// "resets position to where you are when you drive"
