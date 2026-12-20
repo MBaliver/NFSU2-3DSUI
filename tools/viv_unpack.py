@@ -49,10 +49,14 @@ def safe_join(root, name):
     return os.path.join(root, *parts)
 
 
-def unpack(path, out_dir, log=print):
+def unpack(path, out_dir, log=print, want=None):
+    """Write the archive's files under out_dir; with want, only the names
+    want(name) accepts. Returns every entry, written or not."""
     ents = entries(path)
     with open(path, "rb") as f:
         for name, off, size in ents:
+            if want is not None and not want(name):
+                continue
             dst = safe_join(out_dir, name)
             if os.path.isfile(dst) and os.path.getsize(dst) == size:
                 continue
