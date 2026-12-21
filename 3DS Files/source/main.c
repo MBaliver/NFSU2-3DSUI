@@ -50450,7 +50450,7 @@ static void gameMapOpen(MenuState* m) {
 			const TrackPathZone* z = careerShowcaseEnterable(sc)
 				? trackZoneByDataHandle(sc->triggerHandle) : NULL;
 			if (z && gamemap_add(gm, (z->bbMin[0] + z->bbMax[0]) * 0.5f,
-					(z->bbMin[1] + z->bbMax[1]) * 0.5f, 6, false, false, z,
+					(z->bbMin[1] + z->bbMax[1]) * 0.5f, 6, true, false, z,
 					m->gmPoolCount) >= 0)
 				showcases++;
 		}
@@ -50460,7 +50460,7 @@ static void gameMapOpen(MenuState* m) {
 			const TrackPathZone* z = careerChallengeInPile(c)
 				? trackZoneByDataHandle(c->startHandle) : NULL;
 			if (z && gamemap_add(gm, (z->bbMin[0] + z->bbMax[0]) * 0.5f,
-					(z->bbMin[1] + z->bbMax[1]) * 0.5f, 15, false, false, z,
+					(z->bbMin[1] + z->bbMax[1]) * 0.5f, 15, true, false, z,
 					m->gmPoolCount) >= 0)
 				showcases++;
 		}

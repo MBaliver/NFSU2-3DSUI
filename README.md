@@ -308,6 +308,8 @@ Already have a working `sdmc:/nfsu2` folder?
 | **D-Pad Left** / **Right** | Career Statistics / SMS Messages |
 | **START** | Pause |
 
+On the New 3DS, the C-Stick looks around the car in the chase cameras (all the way round, and up to nearly overhead); the view settles back behind the car two seconds after you let go once you're moving. With hydraulics on the C-Stick, the stick works them instead while they are active.
+
 Every driving action except steering and pause can be remapped per profile in **Options > Controls** (**Default Settings** restores defaults; **Delete All Controls** clears all bindings).
 
 ### Extra Options in This Fork

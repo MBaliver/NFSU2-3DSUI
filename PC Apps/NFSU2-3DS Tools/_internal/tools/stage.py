@@ -212,17 +212,67 @@ AUDIO_SOURCES = {"music": [("pfdata", "MusicSFx.mus")],
 
 def audio_absent(pc):
     """The audio steps (music, speech, nisaudio) this install has no source
-    for: not loose under pfdata/ and speech/, and no SDATA/sdat.viv to
-    unpack them from (which always holds all of them)."""
-    if sdata_root(pc) != pc:
-        return []
+    for: not loose under pfdata/ and speech/, nor (once ensure_sdata ran)
+    in the cache its SDATA archives were unpacked into."""
+    sr = sdata_root(pc)
+    if sr != pc:
+        return [k for k, files in AUDIO_SOURCES.items()
+                if not all(os.path.isfile(os.path.join(sr, *f)) for f in files)]
     return [k for k, files in AUDIO_SOURCES.items()
             if not all(os.path.isfile(pcp(pc, *f)) for f in files)]
 
 
+# Each audio bank: its folder, its stem, and its files' extensions, the first
+# being the one the bank is found by.
+AUDIO_BANKS = {"music": ("pfdata", "MusicSFx", (".mus", ".mpf")),
+               "speech": ("speech", "UG2_Speech", (".big", ".idx", ".evt", ".csi")),
+               "nisaudio": ("speech", "nisaudio", (".big", ".idx", ".evt", ".csi"))}
+ENGLISH_TOKENS = {"en", "eng", "english", "us", "usa", "uk"}
+
+
+def _is_audio_entry(name):
+    n = name.lower()
+    return any(s.lower() in n for _k, (_d, s, _e) in AUDIO_BANKS.items()) or n.startswith(("speech/", "pfdata/"))
+
+
+def adopt_audio(sr, log=print):
+    """Give each bank its canonical name under sr. A US archive holds
+    speech/UG2_Speech.big and the like as is; others (issue #9, an EU copy)
+    may name them per language, e.g. a suffix or a folder, or in other case.
+    The first match of the bank's stem and extension wins, English first; its
+    sibling files (same name, other extensions) are copied beside it."""
+    import re
+    import shutil
+    files = []
+    for root, _dirs, names in os.walk(sr):
+        files += [os.path.join(root, n) for n in names if not n.endswith(".part")]
+    for key, (folder, stem, exts) in AUDIO_BANKS.items():
+        if os.path.isfile(os.path.join(sr, folder, stem + exts[0])):
+            continue
+        cands = [f for f in files if os.path.basename(f).lower().startswith(stem.lower())
+                 and f.lower().endswith(exts[0])]
+        if not cands:
+            continue
+
+        def rank(f):
+            toks = set(re.split(r"[^a-z0-9]+", os.path.relpath(f, sr).lower()))
+            return (0 if toks & ENGLISH_TOKENS else 1, len(f), f.lower())
+        pick = sorted(cands, key=rank)[0]
+        base = pick[:-len(exts[0])].lower()
+        os.makedirs(os.path.join(sr, folder), exist_ok=True)
+        for ext in exts:
+            src = next((f for f in files if f.lower() == base + ext), None)
+            dst = os.path.join(sr, folder, stem + ext)
+            if src and not os.path.isfile(dst):
+                shutil.copyfile(src, dst + ".part")
+                os.replace(dst + ".part", dst)
+        log("stage: %s bank taken from %s" % (key, os.path.relpath(pick, sr)))
+
+
 def ensure_sdata(pc, log=print):
-    """Unpack SDATA/sdat.viv when the install has no loose pfdata/speech; a
-    later run finds the files already there and only checks their sizes."""
+    """Unpack SDATA/sdat.viv when the install has no loose pfdata/speech, plus
+    the audio in any other SDATA/*.viv; a later run finds the files already
+    there and only checks their sizes."""
     sr = sdata_root(pc)
     if sr == pc:
         return sr
@@ -231,7 +281,28 @@ def ensure_sdata(pc, log=print):
     log("stage: no pfdata/MusicSFx.mus in this install -- unpacking the music and speech from %s "
         "into %s" % (viv, sr))
     viv_unpack.unpack(viv, sr, log=log)
+    for other in list_ci(pcp(pc, "SDATA"), "*.viv"):
+        if os.path.normcase(other) == os.path.normcase(viv):
+            continue
+        try:
+            viv_unpack.unpack(other, sr, log=log, want=_is_audio_entry)
+        except SystemExit as e:
+            log("stage: skipped %s (%s)" % (other, e))
+    adopt_audio(sr, log)
     return sr
+
+
+def sdata_listing(pc):
+    """What the install's SDATA archives hold, for the warning when a bank is
+    still missing after ensure_sdata."""
+    import viv_unpack
+    out = []
+    for v in list_ci(pcp(pc, "SDATA"), "*.viv"):
+        try:
+            out += ["%s: %s" % (os.path.basename(v), n) for n, _o, _s in viv_unpack.entries(v)]
+        except SystemExit as e:
+            out.append("%s: unreadable (%s)" % (os.path.basename(v), e))
+    return out
 
 
 def build_plan(pc, gd, tracks=ALL_TRACKS):
@@ -635,7 +706,13 @@ def stage(pc, gd, only=(), tracks=ALL_TRACKS, force=False, list_only=False, log=
     # ... and eatrax_build / speech_build / nisaudio_build this one.
     os.environ["NFSU2_SDATA_ROOT"] = os.path.abspath(ensure_sdata(pc, log))
     gone = audio_absent(pc)
-    if gone:
+    if gone and sdata_root(pc) != pc:
+        log("stage: WARNING -- this install's SDATA archives hold no %s, so the %s step(s) are "
+            "skipped and the game will be without that audio. Please report this with the list "
+            "below (an issue on the project's GitHub) so the packer can learn this release's "
+            "names:\n  %s" % (" / ".join("/".join(f) for k in gone for f in AUDIO_SOURCES[k]),
+                              ", ".join(gone), "\n  ".join(sdata_listing(pc))))
+    elif gone:
         log("stage: WARNING -- this install has no %s and no SDATA/sdat.viv, so the %s step(s) are "
             "skipped and the game will be without that audio. Copy SDATA/sdat.viv (or pfdata/ and "
             "speech/) from the game disc or another install into the game folder and run Data "
