@@ -84,7 +84,7 @@ void __wrap_C3D_FrameEnd(u8 flags)
 	{
 		// The antialiased UI shapes (uiaa.h) cost about three times the
 		// triangles they replaced; log each new peak a frame, against
-		// citro2d's C2D_DEFAULT_MAX_OBJECTS * 2 (4096 * 2, text included).
+		// citro2d's 5461 (uiaa.h; text and images take theirs from it too).
 		static unsigned s_aaPeak;
 		const unsigned t = uiaaTakeTris();
 		if (t > s_aaPeak + 50) {

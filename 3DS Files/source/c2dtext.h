@@ -3,6 +3,7 @@
 #include <citro2d.h>
 
 #include "fontmip.h"
+#include "uiaa.h"
 #include <math.h>
 #include <stdbool.h>
 
@@ -71,3 +72,7 @@ static inline void textDims(const C2D_Text* t, float scaleX, float scaleY,
 	if (outH)
 		*outH = h;
 }
+
+// Every string goes through the vertex buffer check (uiaa.h).
+#define C2D_DrawText(text, ...) \
+	do { const C2D_Text* c2dT_ = (text); if (c2d_text_fits(c2dT_)) (C2D_DrawText)(c2dT_, __VA_ARGS__); } while (0)

@@ -66,6 +66,7 @@ typedef enum {
 	PS_HELP,
 	PS_SELECT,
 	PS_BANK,
+	PS_TOTAL,
 	PS_OK,
 	PS_YES,
 	PS_NO,

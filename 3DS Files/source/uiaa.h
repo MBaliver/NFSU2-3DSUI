@@ -15,6 +15,7 @@
 // citro2d's own circles are already soft-edged and are left to it.
 
 #include <3ds.h>
+#include <citro2d.h>
 #include <stdbool.h>
 
 #define UIAA_F   0.5f   // half the fade's width, px
@@ -44,5 +45,15 @@ u32 uiaaScale(u32 c, float k);         // c's alpha times k
 
 // Triangles drawn since the last call (development aid for the vertex budget).
 unsigned uiaaTakeTris(void);
+
+// citro2d has one vertex buffer a frame for both screens (4 vertices an
+// object: 16,384, so 5,461 triangles -- a uiRoundRect() is 72 of them). Its
+// shapes and images check for room and draw nothing past the end, but
+// C2D_DrawText (1.7.0) does not: its glyphs went on over the index buffer,
+// which garbled the frame, and then over the UI font allocated after it,
+// which left every later screen without text. c2dtext.h puts this check in
+// front of every C2D_DrawText; a string that does not fit is not drawn.
+void c2d_text_guard_init(size_t maxObjects);   // right after C2D_Init()
+bool c2d_text_fits(const C2D_Text* t);
 
 #endif

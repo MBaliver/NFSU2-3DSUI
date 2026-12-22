@@ -298,6 +298,21 @@ answers.
   only where retail prints it: a career, not from the crib), UP / DOWN and
   taps (`FSK_PART`), A as Buy or Install, the bank in the footer. The
   specialties (ICE), vinyl, decal, rim and HUD lists keep retail's layout.
+- **Paint shop** (`UI_Paint`): the nine categories are the icon grid, five
+  across. A list (`drawUiPaint`, while browsing) shows every colour at once,
+  twelve across (`PAINT_COLS`, retail's rows are twenty): greys first, then
+  round the hue wheel, each column light to dark (`paintPaletteOrder`).
+  Gloss / Metallic / Pearl are tabs between L and R. A dot marks the colour
+  the car has or the setup holds, A carries the price, and a tap selects
+  (`FSK_SWATCH`), a second one applies. While paint, vinyls or decals are
+  picked and not bought, the footer shows the total under the bank.
+- **Vertex budget**: citro2d has 16,384 vertices a frame for both screens,
+  and a `uiRoundRect()` is 216 of them. Draw anything repeated by the dozen
+  with `C2D_DrawRectSolid`. The first paint list used rounded swatches: with
+  the buy question on top it ran past the buffer, and `C2D_DrawText`, which
+  does not check for room, wrote over the UI font, so the screen garbled and
+  every later one had no text. `c2dtext.h` now checks before each string
+  (`c2d_text_fits`, `uiaa.h`).
 - **World Map filters**: a list in a side sheet from the right (a row per
   type, a tick when shown, scrolls past ~6 rows) instead of wrapped pills
   that cut the names.
@@ -331,7 +346,7 @@ templates. Reworking a template changes every screen in its group.
 |---|---|---|
 | Dialogs | `GenericDialog_*`, `IG_GenericDialog_SMALL`, `HelpDialog_*`, `UI_InGameDialog`, `UI_Engage*Dialog`, `UI_Deleteprofile` | Done |
 | Maps | `UI_InGame_WorldMap`, `UI_CareerWorldMap` | Done (garage map: `drawUiCribMap`) |
-| Lists | `UI_SMS_Mailbox` (+ reader), parts / rims / vinyl / decal / ICE / neon / spinner lists, performance packages and parts (`drawUiPerfPackage`), performance brands (`drawUiPerfBrand`), `MC_List` (`drawUiMcList`), LAN servers / name / lobby / room (`drawUiLan`), `EA_Trax_Jukebox` (`drawUiTrax`), paint swatches (`drawUiPaint`) | Done (HUD list keeps its picker) |
+| Lists | `UI_SMS_Mailbox` (+ reader), parts / rims / vinyl / decal / ICE / neon / spinner lists, performance packages and parts (`drawUiPerfPackage`), performance brands (`drawUiPerfBrand`), `MC_List` (`drawUiMcList`), LAN servers / name / lobby / room (`drawUiLan`), `EA_Trax_Jukebox` (`drawUiTrax`), paint colours (`drawUiPaint`) | Done (HUD list keeps its picker) |
 | Status pages | `UI_Status_*`, reputation | Done (dyno results: `drawUiDynoResults`) |
 | Icon menus | every icon menu on the lower screen (`uiGridScreen` no longer limits it to the hubs) | Done |
 | Settings and selection | option rows, LAN rows, tuning sliders, car select, track select (`drawUiTrackSelect`) | Done, the dyno's torque / boost graph (`drawUiTuneGraph`), NOS graph (`drawUiTuneNos`) and run chart (`drawUiDynoChart`) included; their touch reads the skin's geometry (`g_uiTg`, `g_uiNos`) |
@@ -361,6 +376,10 @@ the top screen.
   race, shop and garage ones raised for real, the showcase, world
   challenge, failed challenge and uniques shop ones as previews; the World
   Map with the HUD map's icons and the free-roam racers on it.
+- Seen in Azahar (2026-12-22): the graphics shop end to end (categories,
+  colours, the buy question, Purchase Setup), the vinyl categories, the body
+  shop and the specialties shop, with at most 7,820 of the 16,384 vertices
+  used.
 - Known gaps: the failed challenge dialog's title is empty (retail's), and
   the kit still keeps its line, a gap over the body.
 - The destination strip prints the distance along the GPS's road while it

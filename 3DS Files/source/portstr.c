@@ -100,6 +100,7 @@ static const PortStrDef kStr[PS_COUNT] = {
 	[PS_HELP] = { 0x53FCAFE5u, 0, { "Help" } },
 	[PS_SELECT] = { 0x8202C364u, 0, { "Select" } },
 	[PS_BANK] = { 0x13B49408u, 0, { "Bank" } },
+	[PS_TOTAL] = { 0, 0, { "Total", "Total", "Gesamt", "Totale", "Total", "Totaal", "Totalt", "I alt" } },
 	[PS_OK] = { 0x00000639u, 0, { "OK" } },
 	[PS_YES] = { 0x0000F770u, 0, { "Yes" } },
 	[PS_NO] = { 0x0000061Cu, 0, { "No" } },

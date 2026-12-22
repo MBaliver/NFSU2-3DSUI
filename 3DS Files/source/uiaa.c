@@ -3,6 +3,9 @@
 
 #include <citro2d.h>
 #include <math.h>
+#include <stdio.h>
+
+#include "dbglog.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -190,4 +193,36 @@ void uiaaArc(float cx, float cy, float r0, float r1, float a0, float a1, int seg
 			tri(ax[0], ay[0], rc[k], bx[1], by[1], cl, bx[0], by[0], cl, z);
 		}
 	}
+}
+
+// citro2d's own state (libcitro2d's internal.h): five words from +0x500 are
+// the vertex buffer, the index buffer, then how many vertices there are and
+// are used, and how many indices. No header names it, so the sizes C2D_Init()
+// should have set are checked first and another citro2d turns the check off.
+extern u32 __C2Di_Context[];
+#define C2DI_VTX_SIZE (0x508 / 4)
+#define C2DI_VTX_POS  (0x50C / 4)
+#define C2DI_IDX_SIZE (0x510 / 4)
+#define C2DI_IDX_POS  (0x514 / 4)
+static bool s_guard;
+
+void c2d_text_guard_init(size_t maxObjects) {
+	s_guard = __C2Di_Context[C2DI_VTX_SIZE] == 4 * maxObjects && __C2Di_Context[C2DI_IDX_SIZE] == 6 * maxObjects;
+	if (!s_guard)
+		dbglog_line("citro2d: ", "not the 1.7.0 layout -- text is not checked against the vertex buffer");
+}
+
+bool c2d_text_fits(const C2D_Text* t) {
+	if (!s_guard || !t)
+		return true;
+	const volatile u32* c = __C2Di_Context;
+	const size_t glyphs = t->end - t->begin;
+	if (c[C2DI_VTX_POS] + 4 * glyphs <= c[C2DI_VTX_SIZE] && c[C2DI_IDX_POS] + 6 * glyphs <= c[C2DI_IDX_SIZE])
+		return true;
+	static bool said;
+	if (!said) {
+		said = true;
+		dbglog_line("citro2d: ", "the frame's vertex buffer is full -- text left out");
+	}
+	return false;
 }

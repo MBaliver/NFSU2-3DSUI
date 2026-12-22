@@ -13187,7 +13187,9 @@ static void paintStartBrowsing(MenuState* m);
 #define PAINT_BRAND_GLOSS     0x02DAAB07u
 #define PAINT_BRAND_METALLIC  0x03437A52u
 #define PAINT_BRAND_PEARL     0x03797533u
-#define PAINT_COLS            20          // [0x63]
+// PORT: twelve across (retail's [0x63] is 20), so sixty swatches are five rows
+// of near-square cells a finger can hit (drawUiPaint()).
+#define PAINT_COLS            12
 #define PAINT_MAX_SWATCHES    60
 #define PAINT_MAX_CATS        9
 #define PAINT_MAX_PARTS       288         // the body slots hold 270
@@ -13560,6 +13562,53 @@ static void paintItems(const Config* cfg, MenuState* out, const LangTable* lang)
 // follows the setup's or the car's part in the slot first; then the slot's
 // available paints of the brand, the selection on that part when it is among
 // them, else on the first.
+// PORT: the available paints of a brand laid out as a palette rather than in
+// the database's order, which scatters the hues: the greys first, light to
+// dark, then round the hue wheel from red, each column of the grid
+// (PAINT_COLS) going from light to dark. `list` stays row-major and dense --
+// a short last row is on the left -- so the scrolling works on it as is.
+typedef struct { int part; float hue, luma; bool grey; } PaintShade;
+static bool paintShadeAfter(const PaintShade* a, const PaintShade* b, bool byLuma) {
+	if (a->grey != b->grey)
+		return b->grey;
+	return byLuma || a->grey ? a->luma < b->luma : a->hue > b->hue;
+}
+static void paintShadeSort(PaintShade* s, int n, bool byLuma) {
+	for (int i = 1; i < n; i++) {
+		const PaintShade t = s[i];
+		int k = i;
+		for (; k > 0 && paintShadeAfter(&s[k - 1], &t, byLuma); k--)
+			s[k] = s[k - 1];
+		s[k] = t;
+	}
+}
+static void paintPaletteOrder(const PaintCat* c, int* list, int n) {
+	static PaintShade s[PAINT_MAX_SWATCHES];
+	for (int i = 0; i < n; i++) {
+		const PaintPart* p = &c->part[list[i]];
+		const float r = p->r, g = p->g, b = p->b;
+		const float mx = fmaxf(r, fmaxf(g, b)), d = mx - fminf(r, fminf(g, b));
+		float h = 0.0f;
+		if (d > 0.0f)
+			h = mx == r ? (g - b) / d : mx == g ? 2.0f + (b - r) / d : 4.0f + (r - g) / d;
+		// Half a sector on, so the reds either side of zero stay together.
+		h += 0.5f;
+		if (h < 0.0f)
+			h += 6.0f;
+		s[i] = (PaintShade){ list[i], h, 0.299f * r + 0.587f * g + 0.114f * b, mx < 48.0f || d < 24.0f || d < mx * 0.16f };
+	}
+	paintShadeSort(s, n, false);
+	const int rows = (n + PAINT_COLS - 1) / PAINT_COLS;
+	const int full = n - PAINT_COLS * (rows - 1);   // the columns the last row reaches
+	for (int col = 0, at = 0; col < PAINT_COLS && at < n; col++) {
+		const int h = col < full ? rows : rows - 1;
+		paintShadeSort(&s[at], h, true);
+		for (int r = 0; r < h; r++)
+			list[r * PAINT_COLS + col] = s[at + r].part;
+		at += h;
+	}
+}
+
 static void paintBuildList(const MenuState* m) {
 	const PaintCat* c = paintCurrent(m);
 	g_paint.count = 0;
@@ -13580,10 +13629,12 @@ static void paintBuildList(const MenuState* m) {
 		const PaintPart* p = &c->part[k];
 		if (p->brand != g_paint.brand || !p->avail)
 			continue;
-		if (cur && p->hash == cur)
-			g_paint.sel = g_paint.count;
 		g_paint.list[g_paint.count++] = k;
 	}
+	paintPaletteOrder(c, g_paint.list, g_paint.count);
+	for (int i = 0; cur && i < g_paint.count; i++)
+		if (c->part[g_paint.list[i]].hash == cur)
+			g_paint.sel = i;
 }
 
 static const PaintPart* paintSelected(const MenuState* m) {
@@ -22963,8 +23014,8 @@ static void paintStopBrowsing(const MenuState* m, const char* why) {
 	dlog(b);
 }
 
-// ScrollHorizontally (0x80179EC0) on a 0-based index: within the row of
-// twenty, wrapping to its other end; the last swatch's right is the head of
+// ScrollHorizontally (0x80179EC0) on a 0-based index: within the row
+// (PAINT_COLS), wrapping to its other end; the last swatch's right is the head of
 // its row and the head of the last row's left is the tail.
 static int paintScrollH(int i, int n, int dir) {
 	const int cols = PAINT_COLS;
@@ -23092,6 +23143,7 @@ static void vinylColLeave(MenuState* m, const char* why) {
 // question -- ShowOk 0xD1AC60BE in GenericDialog_SMALL when in a career the
 // swatch and the setup cost more than the wallet holds -- and Back
 // StopBrowsingPaints.
+static int uiGridNav(const MenuState* m, u32 kDown);
 static void paintInput(const Config* cfg, MenuState* m, MenuState* dlg, u32* kDown) {
 	if (!m->isPaint || !m->loaded)
 		return;
@@ -23163,8 +23215,15 @@ static void paintInput(const Config* cfg, MenuState* m, MenuState* dlg, u32* kDo
 		*kDown &= ~(u32)KEY_B;
 		return;
 	}
-	const int dir = (*kDown & KEY_LEFT) ? -1 : (*kDown & KEY_RIGHT) ? 1 : 0;
-	const int ns = m->selected + dir;
+	int dir = (*kDown & KEY_LEFT) ? -1 : (*kDown & KEY_RIGHT) ? 1 : 0;
+	int ns = m->selected + dir;
+	// PORT: the categories are the lower screen's grid (drawUiIconGrid()), so
+	// UP / DOWN walk them too.
+	const int gnext = (*kDown & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN)) ? uiGridNav(m, *kDown) : -1;
+	if (gnext >= 0) {
+		ns = gnext;
+		dir = ns != m->selected;
+	}
 	if (dir && ns >= 0 && ns < m->itemCount) {
 		m->selected = ns;
 		g_paint.lockShown = false;
@@ -23189,7 +23248,7 @@ static void paintInput(const Config* cfg, MenuState* m, MenuState* dlg, u32* kDo
 			paintStartBrowsing(m);
 		}
 	}
-	*kDown &= ~(u32)(KEY_LEFT | KEY_RIGHT | KEY_A);
+	*kDown &= ~(u32)(KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN | KEY_A);
 }
 
 // What the paint screen's dialogs post: the buy's Yes (0xD05FC3A3) is
@@ -27692,9 +27751,9 @@ static bool carSelLegendTapped(MenuState* m, int x, int y) {
 // own input already answers, so every screen keeps retail's logic. A skin is
 // live for the menu it last drew while it keeps drawing (FSK_LIVE_MS).
 enum { FSK_KEY = 1, FSK_ITEM, FSK_ROW, FSK_ROWA, FSK_ROWL, FSK_ROWR, FSK_BTN, FSK_CAR, FSK_PART,
-	FSK_LIST, FSK_SWATCH, FSK_LANROW, FSK_LANBTN, FSK_LANOPT };
+	FSK_LIST, FSK_SWATCH, FSK_PAINTTYPE, FSK_LANROW, FSK_LANBTN, FSK_LANOPT };
 typedef struct { float x, y, w, h; int kind; u32 arg; } FskHit;
-#define FSK_MAX 64
+#define FSK_MAX 80   // the paint shop: 60 swatches, its tabs and pills
 #define FSK_LIVE_MS 250u
 #define UI_STATUS_ROW_H 22.0f   // the Career Status skin's row pitch: STATUS_SLOTS fit
 static FskHit g_fsk[FSK_MAX];
@@ -27725,6 +27784,7 @@ static void fskHit(float x, float y, float w, float h, int kind, u32 arg) {
 // DbgUiAudit (uiaudit.h): the call site's line with the target's size.
 #define fskHit(x, y, w, h, k, a) (uiaudit_touch(__LINE__, "fsk", (w), (h)), fskHit((x), (y), (w), (h), (k), (a)))
 
+static int paintTypeIndex(u32 brand);
 static bool fskLive(const MenuState* m) {
 	return m && g_fskMenu == m && osGetTime() - g_fskMs < FSK_LIVE_MS;
 }
@@ -27854,16 +27914,20 @@ static u32 fskTouchKeys(MenuState* m, char* b, size_t cap) {
 					feTouchQueue(a > g_fskListSel ? KEY_DOWN : KEY_UP, abs(a - g_fskListSel));
 				}
 				break;
-			case FSK_SWATCH: {
-				// A paint swatch: in the current one's row, LEFT / RIGHT
-				// steps; in another row, UP / DOWN to it first.
-				const int cur = g_paint.sel;
-				if (a == cur)
+			case FSK_SWATCH:
+				// A paint swatch, selected at once: walking there would try
+				// every colour on the way on the car.
+				if (a == g_paint.sel) {
 					keys = KEY_A;
-				else if (a / PAINT_COLS == cur / PAINT_COLS)
-					feTouchQueue(a > cur ? KEY_RIGHT : KEY_LEFT, abs(a - cur));
-				else
-					feTouchQueue(a > cur ? KEY_DOWN : KEY_UP, abs(a / PAINT_COLS - cur / PAINT_COLS));
+				} else {
+					feSoundPlayCell(a < g_paint.sel ? FE_EV_LEFT : FE_EV_RIGHT, 0x0B);
+					paintSelect(m, a, "touch");
+				}
+				break;
+			case FSK_PAINTTYPE: {
+				// Gloss, metallic, pearl: R is the next one, L the one before.
+				const int d = (a - paintTypeIndex(g_paint.brand) + 3) % 3;
+				keys = d == 1 ? KEY_R : d == 2 ? KEY_L : 0;
 				break;
 			}
 			case FSK_LANROW:
@@ -30309,7 +30373,8 @@ static void drawPaint(MenuState* m) {
 		s_count = g_paint.browsing ? g_paint.count : -2;
 		s_total = g_paintSetupPrice;
 	}
-	if (!p)
+	// The skin (drawUiPaint()) marks the selection in its own grid.
+	if (!p || fskLive(m))
 		return;
 	const int hw = paintWidget(m, PAINT_HIGHLIGHT_HASH);
 	int sw = -1;
@@ -59831,7 +59896,7 @@ static bool uiGridScreen(const MenuState* m) {
 	};
 	(void)kHubs;
 	if (!m->isIconScroller || !m->navBottom || m->itemCount <= 0 || m->itemCount > MENU_MAX_ITEMS ||
-			m->isPerfPackage || m->isPaint || m->isPostSponsor || m->hasTrackRows)
+			m->isPerfPackage || (m->isPaint && g_paint.browsing) || m->isPostSponsor || m->hasTrackRows)
 		return false;
 	if (m->isBodyShop)
 		return uiBodyShopGrid(m);
@@ -59887,7 +59952,9 @@ static void uiGridLayout(const MenuState* m) {
 	}
 	// The plain grid: 2x2 for four items, up to three across for six or fewer,
 	// else four; incomplete last rows are centred so no side gap looks broken.
-	const int cols = n <= 3 ? n : n == 4 ? 2 : n <= 6 ? 3 : 4, rows = (n + cols - 1) / cols;
+	// The paint shop's nine categories go five across: two rows, no scroll.
+	const int cols = m->isPaint && n > 8 ? 5 : n <= 3 ? n : n == 4 ? 2 : n <= 6 ? 3 : 4;
+	const int rows = (n + cols - 1) / cols;
 	const float tw = (W - 16.0f - gap * (float)(cols - 1)) / (float)cols;
 	float th = fminf(90.0f, (avail - gap * (float)(rows - 1)) / (float)rows);
 	if (th < 66.0f)
@@ -60042,6 +60109,7 @@ static void uiGridIcon(const C2D_Image im, float x, float y, float w, float h, f
 	C2D_DrawImageAt(im, x + (w - sw * k) * 0.5f, y + (h - sh * k) * 0.5f, UI_Z + 0.02f, &tint, k, k);
 }
 
+static void uiFooterBank(C2D_TextBuf buf);
 static bool drawUiIconGrid(const MenuState* m) {
 	static C2D_TextBuf buf = NULL;
 	if (!buf)
@@ -60054,7 +60122,8 @@ static bool drawUiIconGrid(const MenuState* m) {
 	const float W = BOTTOM_W, H = BOTTOM_H;
 	uiScreenBackdrop(W, H);
 	const bool isMain = strcasecmp(m->screenName, "UI_Main.fng") == 0;
-	uiSkinHeader(buf, isMain ? NULL : portstr(PS_BACK), m->hasScreenTitle ? &m->screenTitleText : NULL, NULL,
+	uiSkinHeader(buf, isMain ? NULL : portstr(PS_BACK), m->hasScreenTitle ? &m->screenTitleText : NULL,
+		m->isPaint && g_paintMode == 0 ? portstr(PS_T_PAINT) : NULL,
 		feHelpHash(m->screenName) != 0);
 	if (g_uiGrid.m != m) {
 		g_uiGrid.m = m;
@@ -60138,16 +60207,11 @@ static bool drawUiIconGrid(const MenuState* m) {
 	const UiAct kSel[1] = { { portstr(PS_SELECT), 'A', KEY_A, true } };
 	uiSkinFooter(buf, kSel, 1);
 	// The bank, left in the footer, wherever a career is spending it.
-	if (careerInProgress() && (m->isBodyShop || strcasecmp(m->screenName, "UI_CareerCrib.fng") == 0 ||
+	if (m->isBodyShop || m->isPaint || m->isPaintCat || m->isVinylLayer ||
+			strcasecmp(m->screenName, "UI_CareerCrib.fng") == 0 ||
 			strcasecmp(m->screenName, "UI_ChooseCustomizeCategory.fng") == 0 ||
-			strcasecmp(m->screenName, "UI_ChoosePerformanceCategory.fng") == 0)) {
-		char cash[32], line[40];
-		formatCashGrouped(gProfile.cash, cash, sizeof(cash));
-		snprintf(line, sizeof(line), "$%s", cash);
-		uiLabel(buf, portstr_caps(PS_BANK), 12.0f, H - UI_FOOT_H * 0.5f, 0, UI_DIM);
-		uiText(buf, line, 16.0f, 12.0f + uiMeasure(buf, portstr_caps(PS_BANK), UI_LABEL_PX) + 6.0f, H - UI_FOOT_H * 0.5f, 0,
-			UI_WHITE, 0.0f);
-	}
+			strcasecmp(m->screenName, "UI_ChoosePerformanceCategory.fng") == 0)
+		uiFooterBank(buf);
 	return true;
 }
 
@@ -60496,16 +60560,25 @@ static void uiItemTabs(C2D_TextBuf buf, const MenuState* m, float y, float h, in
 		fskHit(BOTTOM_W - 8.0f - aw, y - 3.0f, 8.0f + aw, h + 6.0f, FSK_KEY, KEY_RIGHT);
 	}
 }
-// The bank, left in the footer, in a career.
+// The bank, left in the footer, in a career; with paint, vinyls or decals
+// picked and not bought yet, the graphics shop's Total Cost under it.
+static void uiFooterCash(C2D_TextBuf buf, const char* label, u32 amount, float cy, float px, u32 ink) {
+	char cash[32], line[40];
+	formatCashGrouped(amount, cash, sizeof(cash));
+	snprintf(line, sizeof(line), "$%s", cash);
+	uiLabel(buf, label, 12.0f, cy, 0, UI_DIM);
+	uiText(buf, line, px, 12.0f + uiMeasure(buf, label, UI_LABEL_PX) + 6.0f, cy, 0, ink, 0.0f);
+}
 static void uiFooterBank(C2D_TextBuf buf) {
 	if (!careerInProgress())
 		return;
-	char cash[32], bank[40];
-	formatCashGrouped(gProfile.cash, cash, sizeof(cash));
-	snprintf(bank, sizeof(bank), "$%s", cash);
-	uiLabel(buf, portstr_caps(PS_BANK), 12.0f, BOTTOM_H - UI_FOOT_H * 0.5f, 0, UI_DIM);
-	uiText(buf, bank, 16.0f, 12.0f + uiMeasure(buf, portstr_caps(PS_BANK), UI_LABEL_PX) + 6.0f, BOTTOM_H - UI_FOOT_H * 0.5f, 0,
-		UI_WHITE, 0.0f);
+	const float cy = BOTTOM_H - UI_FOOT_H * 0.5f;
+	if (g_paintSetupPrice > 0) {
+		uiFooterCash(buf, portstr_caps(PS_BANK), gProfile.cash, cy - 8.0f, 14.0f, UI_WHITE);
+		uiFooterCash(buf, portstr_caps(PS_TOTAL), (u32)g_paintSetupPrice, cy + 8.0f, 14.0f, UI_ACCENT);
+	} else {
+		uiFooterCash(buf, portstr_caps(PS_BANK), gProfile.cash, cy, 16.0f, UI_WHITE);
+	}
 }
 // The item's name as plain text (a parsed label has no string to give back,
 // so the item's own fallback stands in).
@@ -60675,85 +60748,102 @@ static bool drawUiPerfPackage(const MenuState* m) {
 	return true;
 }
 
-// ---- the paint shop ----
-// UI_Paint: the paint categories as tabs; with a list up, the brand between L
-// and R and the swatches in retail's rows of twenty, the current one ringed,
-// a tap walks to one (FSK_SWATCH), and the swatch's price in a career.
-static bool uiPaintScreen(const MenuState* m) {
-	return m->isPaint && m->navBottom && m->itemCount > 0;
+// ---- the paint shop's colours ----
+// UI_Paint with a list up (its categories are the icon grid's): the paint
+// types as tabs between L and R on the slots that have the three
+// (paintScrollTypes()), and every colour at once as a palette
+// (paintPaletteOrder()). The selected one stands out of the grid, a dot marks
+// the one the car has or the setup holds, and A carries the price. A tap
+// selects (FSK_SWATCH), a second one is A; the car above wears the selection.
+//
+// A swatch is flat rectangles, not uiRoundRect(): sixty of those are 13,000
+// vertices of the 16,384 citro2d has for both screens' frame, and the buy
+// question on top of them ran past the end (c2d_text_fits(), uiaa.h).
+static const u32 PAINT_TYPE_BRAND[3] = { PAINT_BRAND_GLOSS, PAINT_BRAND_METALLIC, PAINT_BRAND_PEARL };
+static int paintTypeIndex(u32 brand) {
+	for (int k = 0; k < 3; k++)
+		if (PAINT_TYPE_BRAND[k] == brand)
+			return k;
+	return -1;
 }
 static bool drawUiPaint(const MenuState* m) {
 	static C2D_TextBuf buf = NULL;
 	if (!buf)
-		buf = C2D_TextBufNew(2048);
-	if (!buf || !g_uiFont || !uiPaintScreen(m))
-		return false;
-	const int sel = m->selected;
-	if (sel < 0 || sel >= m->itemCount)
+		buf = C2D_TextBufNew(1024);
+	const PaintCat* c = paintCurrent(m);
+	if (!buf || !g_uiFont || !m->navBottom || !g_paint.browsing || !c)
 		return false;
 	C2D_TextBufClear(buf);
 	fskBegin(m);
 	scissorReset();
 	const float W = BOTTOM_W, H = BOTTOM_H;
 	uiScreenBackdrop(W, H);
-	uiSkinHeader(buf, portstr(PS_BACK), m->hasScreenTitle ? &m->screenTitleText : NULL, portstr(PS_T_PAINT),
+	const char* title = uiItemName(m, m->selected);
+	uiSkinHeader(buf, portstr(PS_BACK), NULL, title[0] ? title : portstr(PS_T_PAINT),
 		feHelpHash(m->screenName) != 0);
-	const float ty = UI_HEAD_H + 6.0f, th = 24.0f;
-	const float y0 = ty + th + 8.0f, bottom = H - UI_FOOT_H - 4.0f;
-	const PaintCat* c = paintCurrent(m);
-	const char* aLabel = portstr(PS_CHOOSE);
-	if (g_paint.browsing && c && g_paint.count > 0) {
-		// ---- the brand ----
-		const char* brand = "";
-		for (int k = 0; k < g_paint.nnames; k++)
-			if (g_paint.nameBrand[k] == g_paint.brand)
-				brand = g_paint.name[k];
-		const float fw = W - 16.0f;
-		uiRoundRect(8.0f, ty, fw, th, th * 0.5f, UI_Z, UI_DEEP);
-		uiRing(8.0f, ty, fw, th, th * 0.5f, 1.0f, UI_Z + 0.005f, C2D_Color32(255, 255, 255, 61));
-		drawPadGlyph('L', 8.0f + 14.0f, ty + th * 0.5f, 13.0f, UI_Z + 0.04f);
-		drawPadGlyph('R', 8.0f + fw - 14.0f, ty + th * 0.5f, 13.0f, UI_Z + 0.04f);
-		uiText(buf, brand[0] ? brand : uiItemName(m, sel), 14.0f, W * 0.5f, ty + th * 0.5f, 1, UI_ACCENT,
-			fw - 60.0f);
-		fskHit(8.0f, ty - 3.0f, fw * 0.5f, th + 6.0f, FSK_KEY, KEY_L);
-		fskHit(8.0f + fw * 0.5f, ty - 3.0f, fw * 0.5f, th + 6.0f, FSK_KEY, KEY_R);
-		// ---- the swatches ----
-		const int n = g_paint.count, cols = PAINT_COLS, rows = (n + cols - 1) / cols;
-		const float gap = 2.0f, cw = (W - 16.0f - gap * (float)(cols - 1)) / (float)cols;
-		const float ch = fminf(30.0f, (bottom - 30.0f - y0 - gap * (float)(rows - 1)) / (float)(rows > 0 ? rows : 1));
-		for (int i = 0; i < n; i++) {
-			const PaintPart* p = &c->part[g_paint.list[i]];
-			const float x = 8.0f + (float)(i % cols) * (cw + gap), y = y0 + (float)(i / cols) * (ch + gap);
-			const u32 col = C2D_Color32(p->r, p->g, p->b, 255);
-			uiRoundRect(x, y, cw, ch, 2.0f, UI_Z + 0.01f, col);
-			if (i == g_paint.sel)
-				uiHighlight(x - 2.0f, y - 2.0f, cw + 4.0f, ch + 4.0f, 3.0f, UI_Z + 0.02f, UI_ACCENT);
-			fskHit(x - 1.0f, y - 1.0f, cw + 2.0f, ch + 2.0f, FSK_SWATCH, (u32)i);
+	float top = UI_HEAD_H + 8.0f;
+	const float bottom = H - UI_FOOT_H - 8.0f;
+	// ---- the paint types ----
+	const int type = paintTypeIndex(g_paint.brand);
+	if (type >= 0) {
+		static const char* const kName[3] = { "Gloss", "Metallic", "Pearl" };
+		const float ty = UI_HEAD_H + 6.0f, th = 26.0f, x0 = 30.0f, gap = 4.0f;
+		const float tw = (W - 2.0f * x0 - 2.0f * gap) / 3.0f;
+		drawPadGlyph('L', 17.0f, ty + th * 0.5f, 13.0f, UI_Z + 0.04f);
+		drawPadGlyph('R', W - 17.0f, ty + th * 0.5f, 13.0f, UI_Z + 0.04f);
+		fskHit(0.0f, ty - 4.0f, x0, th + 8.0f, FSK_KEY, KEY_L);
+		fskHit(W - x0, ty - 4.0f, x0, th + 8.0f, FSK_KEY, KEY_R);
+		for (int k = 0; k < 3; k++) {
+			const float x = x0 + (float)k * (tw + gap);
+			const char* name = paintBrandText(PAINT_TYPE_BRAND[k]);
+			uiRowBar(x, ty, tw, th, k == type);
+			uiText(buf, name[0] ? name : kName[k], 14.0f, x + tw * 0.5f, ty + th * 0.5f, 1,
+				k == type ? UI_ACCENT : UI_WHITE, tw - 8.0f);
+			fskHit(x, ty - 4.0f, tw + gap, th + 8.0f, FSK_PAINTTYPE, (u32)k);
 		}
-		// ---- the swatch's price ----
-		const PaintPart* sp = paintSelected(m);
-		const float iy = bottom - 12.0f;
-		char t[48];
-		snprintf(t, sizeof(t), "%d / %d", g_paint.sel + 1, n);
-		uiText(buf, t, 13.0f, 12.0f, iy, 0, UI_DIM, 0.0f);
-		if (sp && careerInProgress() && sp->price > 0) {
-			char cash[24];
-			formatCashGrouped((unsigned)sp->price, cash, sizeof(cash));
-			snprintf(t, sizeof(t), "$%s", cash);
-			uiText(buf, t, 16.0f, W - 12.0f, iy, 2, UI_WHITE, 0.0f);
-		}
-		aLabel = portstr(PS_APPLY);
-	} else {
-		uiItemTabs(buf, m, ty, th, 4);
-		uiRowBar(8.0f, y0, W - 16.0f, bottom - y0, true);
-		uiText(buf, uiItemName(m, sel), 20.0f, W * 0.5f, (y0 + bottom) * 0.5f - 8.0f, 1,
-			m->itemLocked[sel] ? UI_DIM : UI_WHITE, W - 40.0f);
-		if (m->itemLocked[sel])
-			uiLabel(buf, portstr_caps(PS_LOCKED), W * 0.5f, (y0 + bottom) * 0.5f + 14.0f, 1, UI_DIM);
-		fskHit(8.0f, y0, W - 16.0f, bottom - y0, FSK_KEY, KEY_A);
+		top = ty + th + 8.0f;
 	}
-	const UiAct acts[1] = { { aLabel, 'A', KEY_A, true } };
-	uiSkinFooter(buf, acts, 1);
+	// ---- the colours ----
+	const int n = g_paint.count, rows = (n + PAINT_COLS - 1) / PAINT_COLS;
+	const float gap = 3.0f, pw = floorf((W - 16.0f + gap) / (float)PAINT_COLS);
+	const float ph = rows > 0 ? fminf(28.0f, floorf((bottom - top + gap) / (float)rows)) : 0.0f;
+	const float x0 = floorf((W - (pw * (float)PAINT_COLS - gap)) * 0.5f);
+	const float y0 = floorf(top + (bottom - top - (ph * (float)rows - gap)) * 0.5f);
+	u32 worn = paintSetupPart(c->slot);
+	if (!worn && g_paint.carSlot >= 0 && g_paint.carSlot < PROFILE_CAREER_ARRAYS)
+		worn = uniquesGetPart(gProfile.careerParts[g_paint.carSlot], c->slot);
+	for (int i = 0; i < n; i++) {
+		const PaintPart* p = &c->part[g_paint.list[i]];
+		const bool sel = i == g_paint.sel;
+		const float grow = sel ? 2.0f : 0.0f, z = UI_Z + (sel ? 0.03f : 0.01f);
+		const float cw = pw - gap, ch = ph - gap;
+		const float cx = x0 + (float)(i % PAINT_COLS) * pw, cy = y0 + (float)(i / PAINT_COLS) * ph;
+		const float x = cx - grow, y = cy - grow, w = cw + 2.0f * grow, h = ch + 2.0f * grow;
+		// A hairline rim keeps the near-blacks off the black panel.
+		C2D_DrawRectSolid(x, y, z, w, h, sel ? C2D_Color32(0, 0, 0, 255) : C2D_Color32(92, 92, 92, 255));
+		C2D_DrawRectSolid(x + 1.0f, y + 1.0f, z + 0.002f, w - 2.0f, h - 2.0f, C2D_Color32(p->r, p->g, p->b, 255));
+		if (sel)
+			uiRing(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 3.0f, 2.0f, z + 0.004f, UI_ACCENT);
+		if (worn && p->hash == worn) {
+			C2D_DrawCircleSolid(cx + cw * 0.5f, cy + ch * 0.5f, z + 0.006f, 4.5f, C2D_Color32(0, 0, 0, 255));
+			C2D_DrawCircleSolid(cx + cw * 0.5f, cy + ch * 0.5f, z + 0.008f, 3.0f, UI_ACCENT);
+		}
+		fskHit(cx, cy, pw, ph, FSK_SWATCH, (u32)i);
+	}
+	// A type with nothing unlocked: L / R still leave it.
+	if (n <= 0)
+		uiText(buf, portstr(PS_LOCKED_MIXED), 18.0f, W * 0.5f, (top + bottom) * 0.5f, 1, UI_DIM, W - 32.0f);
+	// ---- A, with what it costs ----
+	const PaintPart* sp = paintSelected(m);
+	char apply[80];
+	snprintf(apply, sizeof(apply), "%s", portstr(PS_APPLY));
+	if (sp && careerInProgress() && sp->price > 0) {
+		char cash[24];
+		formatCashGrouped((unsigned)sp->price, cash, sizeof(cash));
+		snprintf(apply, sizeof(apply), "%s  $%s", portstr(PS_APPLY), cash);
+	}
+	const UiAct acts[1] = { { apply, 'A', KEY_A, true } };
+	uiSkinFooter(buf, acts, sp ? 1 : 0);
 	uiFooterBank(buf);
 	return true;
 }
@@ -67357,6 +67447,7 @@ int main(int argc, char* argv[])
 	gpuwatch_start();
 
 	C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+	c2d_text_guard_init(C2D_DEFAULT_MAX_OBJECTS);
 	C2D_Prepare();
 
 	g_uiFont = C2D_FontLoadFromMem(helvetica_bcfnt, helvetica_bcfnt_size);
