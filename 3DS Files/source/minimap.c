@@ -7,32 +7,22 @@
 
 #include "texpack.h"
 
-// See minimap.h for where every number below comes from.
+// The bottom-screen minimap. minimap.h describes the placement, markers, ring and GPS.
 
-// bStringHash (seed 0xFFFFFFFF, h = c + h * 0x21) of the texture names
-// Global\HudTexturesGlobal.tpk stores, which is the same hash the engine's
-// widget lookup uses -- MINIMAP_MASK hashing to 0x40CDC515 and
-// MINIMAP_NORTH_INDICATOR to 0xF2A54430 is what cross-checks this against the
-// two widget hashes Minimap's constructor (Speed.elf 0x80115cbc) holds.
+// Texture hashes: bStringHash of the names in Global\HudTexturesGlobal.tpk.
 #define MM_HASH_MASK   0x40CDC515u // MINIMAP_MASK,             256x256 DXT3
 #define MM_HASH_BORDER 0x92A75587u // MINIMAP_BORDER,           128x128 DXT3
 #define MM_HASH_NORTH  0xF2A54430u // MINIMAP_NORTH_INDICATOR,   32x16  DXT3
 #define MM_HASH_CAR    MINIMAP_ICON_CAR // 16x16 DXT3, the player and AI art
 
-// MINIMAP_ICON_SAFE_HOUSE, 16x16 DXT3: the art HUD_SingleRace.fng gives all
-// six shop element types. See minimap.h for the whole element-to-art table.
 #define MM_HASH_SHOP   MINIMAP_ICON_SAFE_HOUSE
 
-// The career-event marker art; see minimap.h for which of the two an event
-// gets and why that choice is the engine's rather than this port's.
 #define MM_HASH_EVENT  MINIMAP_ICON_CIRCUIT
 #define MM_HASH_SPON   MINIMAP_ICON_CROSS
-// The showcase / world challenge marker (element 5).
 #define MM_HASH_STAR   MINIMAP_ICON_STAR
 
-// The GPS icon group's ring art and GPS_Search_Group's satellite (minimap.h,
-// "The GPS"). The satellite is the one texture here InGameCommon.bun does not
-// carry: InGameFreeRoam.bun's Global\HudTexturesSingleRace has it.
+// The GPS rings' art, and the search group's satellite, the one texture here that
+// comes from InGameFreeRoam.bun.
 #define MM_HASH_GPS    0xE2848973u // MINIMAP_GPS_SELECTOR
 #define MM_HASH_SAT    0xEED72BCEu // ICON_SATELLITE
 
@@ -48,13 +38,7 @@ static const u32 kTexHash[MM_COUNT] = {
 	MM_HASH_EVENT, MM_HASH_SPON, MM_HASH_GPS, MM_HASH_STAR, MM_HASH_SAT,
 };
 
-// HUD_SingleRace.fng's authored sizes for the two icons (guid 902038 and the
-// Minimap_Icon_Car pool slot), in canvas units. The canvas is 640x480 against
-// a 320x240 panel, so a canvas unit is half a bottom-screen pixel -- but these
-// are already small enough that halving them would put the compass under 8 px,
-// so they are drawn at their authored size in pixels. The frame is the one
-// piece that has to shrink: its 128-unit quad would otherwise swallow a third
-// of the panel.
+// The compass and car icons' sizes: HUD_SingleRace.fng's canvas units, drawn as pixels.
 #define MM_NORTH_W 32.0f
 #define MM_NORTH_H 16.0f
 #define MM_CAR_W   12.0f
@@ -62,16 +46,15 @@ static const u32 kTexHash[MM_COUNT] = {
 // C2D_Color32's packing as a constant expression, for the table below.
 #define MM_RGBA(r, g, b, a) ((u32)(r) | ((u32)(g) << 8) | ((u32)(b) << 16) | ((u32)(a) << 24))
 
-// Each element type's widget colour, HUD_SingleRace.fng's own (see the table
-// in minimap.h). A type this port never places is white, i.e. untinted.
+// Each element type's colour, from its widget in HUD_SingleRace.fng.
 static const u32 kElementColor[MINIMAP_ELEM_COUNT] = {
 	[MINIMAP_ELEM_NONE]            = 0xFFFFFFFFu,
 	[2]                            = 0xFFFFFFFFu,
 	[MINIMAP_ELEM_STARTLINE]       = MM_RGBA(192, 192, 192, 255),
 	[MINIMAP_ELEM_AIRACER]         = MM_RGBA(207, 128,  48, 255),
 	[MINIMAP_ELEM_PLAYERCAR]       = MM_RGBA( 48, 207,  48, 255),
-	// The widget's own 190,180,45 is INIT's; SyncBlink's "Static" (every
-	// showcase zone's +0x14 is 0) sets this (minimap.h, the blink).
+	// From the widget's "Static" script, which every showcase zone plays. Its authored
+	// colour is never seen.
 	[MINIMAP_ELEM_SHOWCASE]        = MM_RGBA(210, 195,  25, 255),
 	[MINIMAP_ELEM_CRIB]            = MM_RGBA( 91,   2, 125, 255),
 	[MINIMAP_ELEM_PAINTSHOP]       = MM_RGBA(114,  16,  29, 255),
@@ -88,83 +71,43 @@ static const u32 kElementColor[MINIMAP_ELEM_COUNT] = {
 	[MINIMAP_ELEM_SUVEVENT]        = MM_RGBA(207, 128,  48, 255),
 };
 
-// The indicator widgets' own authored size -- every *INDICATOR_n in
-// HUD_SingleRace.fng is 14.5 canvas units square. Drawn at that many pixels,
-// the same way the car icon above is, so the two keep their authored
-// proportion to each other on a panel that is not retail's 128-unit inset.
+// The other markers' authored size, drawn as pixels in the same way.
 #define MM_MARKER_W 14.5f
 #define MM_MARKER_H 14.5f
-// MINIMAP_BORDER's quarter of the ring. HUD_SingleRace.fng places its four
-// copies (900976-900979, all resource 14, all 128x128 at alpha 100) at exactly
-// (+-16, +-16) from the map widget's own centre, so the arc's centre sits 16 of
-// 128 inside its tile on each axis -- pixel (80, 80). Measured about that
-// point, the shipped art sweeps 91..179 degrees and runs from radius 64 (where
-// the mask's disc ends) out to 80, peaking at 136 over 68..72. So the quarter
-// is exact, the ring begins precisely at the disc's rim rather than over the
-// map, and its outer edge is 1.25 radii out. Fitting the art's own tile centre
-// instead gives 74.8 and a 86..184 sweep, which is the same arc read off the
-// wrong origin: four copies then overlap by eight degrees and composite into a
-// bright tab at each compass point, which is what the first attempt showed.
-// How solid the ring is drawn. The art's own peak is 136 of 255 and guid
-// 900976-900979 carry 100 on top of that, both of them translucencies for
-// compositing over the 3D view, and that is the whole difficulty. The art is a
-// flat 8-texel white core at alpha 136 with a 7-texel black shade outside it;
-// at the widget's 100 the core only lifts whatever is behind it, so on PC the
-// slab itself never reads and what the eye takes for the rim is the pair of
-// edges, a thin bright line over a soft dark one. This panel has only black
-// behind it, where the same alpha reads as a dark haze and an opaque core
-// reads as a white wall -- neither is the rim in the screenshot. The decode
-// rescales the peak to opaque (see the load, and texpack.h for the mask's same
-// case) and this takes it back to about the weight that line carries on PC.
-// A port number, for a panel retail never drew.
+// How solid the ring is drawn. PORT: a value picked by eye. The art's own alpha is made for
+// the 3D view and reads as a dark haze over this panel's black, so it is rescaled to opaque
+// at load and brought back down here.
 #define MM_BORDER_ALPHA 112
 
+// The ring's quarter is not centred on its tile. As fractions of the tile's size: how far
+// its centre is from the tile's, on both axes, and the radius of its outer edge.
 #define MM_BORDER_ARC_C 0.125f  // 16 / 128, tile centre -> arc centre
 #define MM_BORDER_ARC_R 0.625f  // 80 / 128, arc centre -> the ring's outer edge
 
-// The north indicator (guid 902038, Minimap_North_indicator.tga, 32x16) is
-// authored at canvas (-223, 70) against a map centre of (-223, 142): straight
-// up, 72 of the widget's 128 from the centre, which is 1.125 radii -- on the
-// ring, between its bright core and its outer edge. That authored point is
-// where north is when the map is not turned; both minimaps run on Rotate
-// (MinimapWrapper, minimap.h), so the widget travels round the ring with north
-// as the map turns, which is what makes it a direction indicator rather than
-// an ornament at the top.
+// How far the north indicator sits from the centre, as a fraction of the widget: on the
+// ring. It travels round with north as the map turns.
 #define MM_NORTH_R 0.5625f // 72 / 128 of the widget, centre -> the indicator
 
-// Its authored colour. The .fng stores a widget's colour bytes the other way
-// round from the order they are written here -- the paint shop's indicator is
-// (29, 16, 114) on disc and (114, 16, 29) in kElementColor above, and every
-// other element colour agrees -- so 902038's (48, 128, 207, 200) is this.
+// Its colour. The .fng stores colour bytes in the opposite order to MM_RGBA's.
 #define MM_NORTH_COLOR MM_RGBA(207, 128, 48, 200)
 
-// GetScreenPositionForWorldCoordinate's limits, in windows (minimap.h).
-// The pin circle, in windows (minimap.h, "The GPS"). One window is the widget
-// across, so retail's 0.55 is 1.1 radii, which centres a pinned icon on the
-// ring's bright core. Retail can do that because the core is a 20% wash there;
-// the port draws it as a line, so an icon on it reads as a bead threaded on
-// the rim. 0.50 is the disc's own edge, half the icon on the map, which is
-// where the PC screenshot keeps them. A port number, and for the same reason
-// as MM_BORDER_ALPHA. The rectangular panel's old deviation -- pinning to its
-// own edges -- is retired with the shape either way.
+// Where an off-map icon is pinned, in windows from the centre: the disc's edge. PORT:
+// retail's 0.55 puts it on the ring, which is much fainter there.
 #define MM_PIN 0.50f
 
+// How far away an icon may be and still show, in windows, with the GPS idle and engaged.
 #define MM_LIMIT_IDLE 1.0f  // 0x80327B0C
 #define MM_LIMIT_GPS  10.0f // 0x80327B1C
 
-// The GPS rings' script, 0x03826A28 (minimap.h): 1600 ms, looping, linear.
-// Sizes are canvas units drawn as pixels, as the markers' are, under the
-// group's 0.8.
+// The GPS rings' script (0x03826A28): 1600 ms, looping, linear. Ring A and ring B have
+// their own alpha and size keys below; the sizes are drawn as pixels, times the group's
+// scale.
 #define MM_GPS_LOOP_MS 1600u
 #define MM_GPS_SCALE   0.8f
 #define MM_GPS_RING_DY 1.0f
-// Minimap_GPS_Selector's two rings, guid 937103/937104, are authored
-// (255, 128, 0, 255) on disc, which by the byte order above (see MM_NORTH_COLOR)
-// is this. #286 took the bytes as written and drew the rings orange; every
-// other colour in this file is reversed, and the ring is the AI racer's orange
-// nowhere in the data.
+// The rings' retail colour, with alpha 0 for the script's to be ORed in.
 #define MM_GPS_COLOR   MM_RGBA(0, 128, 255, 0)
-// PORT (#471): the profile's GPS colour in its place, minimap_set_gps_colour().
+// PORT: the colour in use, which minimap_set_gps_colour() changes.
 static u32 s_gpsColor = MM_GPS_COLOR;
 
 static bool s_square = false;
@@ -377,6 +320,7 @@ static bool mmPlaceRect(float u, float v, float windowPx, float limit,
 void minimap_set_gps_colour(u32 rgb) {
 	s_gpsColor = MM_RGBA((rgb >> 16) & 0xFFu, (rgb >> 8) & 0xFFu, rgb & 0xFFu, 0);
 }
+// The two rings' key times (ms), alphas and sizes.
 static const float kRingAMs[5]    = { 0.0f, 200.0f, 600.0f, 1200.0f, 1600.0f };
 static const float kRingAAlpha[5] = { 0.0f, 255.0f, 180.0f, 0.0f, 0.0f };
 static const float kRingASize[5]  = { 28.75f, 37.833f, 56.0f, 70.0f, 70.0f };
@@ -391,8 +335,8 @@ struct Minimap {
 	C2D_Image img[MM_COUNT];
 	bool texValid[MM_COUNT];
 
-	// The art window, rebuilt every frame from the car's position. Separate
-	// from map.subtex, which stays the whole-texture one trackmap_load() wrote.
+	// The part of the map art on show, rebuilt every frame from the panel's centre.
+	// map.subtex stays the whole picture.
 	Tex3DS_SubTexture window;
 	C2D_Image windowImg;
 
@@ -583,8 +527,7 @@ static void mmScissorReset(void) {
 	C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 }
 
-// A linear key track at `ms` (the engine's linear interpolation), held at
-// its ends.
+// A script track's value at `ms`: linear between its keys, held past either end.
 static float mmKeys(const float* t, const float* v, int n, float ms) {
 	if (ms <= t[0])
 		return v[0];
@@ -597,21 +540,15 @@ static float mmKeys(const float* t, const float* v, int n, float ms) {
 	return v[n - 1];
 }
 
-// The panel's GetScreenPositionForWorldCoordinate. (u, v) is the icon's
-// offset from the car in pixels, already turned with the map; a window is
-// `windowPx` across. False past `limit` windows. Otherwise an icon off the
-// panel is pulled in along the same line until it sits `pad` inside the
-// edge -- this rectangle's stand-in for retail's 0.55 circle.
+// Places an icon on the round panel. (u, v) is its offset from the centre in pixels,
+// already turned with the map, and `windowPx` a window's size in pixels. False when it is
+// more than `limit` windows away. Past the rim, `radius` less `pad`, it is pulled in along
+// the same line (retail GetScreenPositionForWorldCoordinate).
 static bool mmPlace(float u, float v, float windowPx, float limit, float radius,
 		float pad, float* du, float* dv) {
 	const float r = sqrtf(u * u + v * v);
 	if (r >= limit * windowPx)
 		return false;
-	// Retail pins an icon past the round inset back onto it along the same
-	// line (minimap.h, "The GPS"). The panel is that round inset again
-	// (TASKS.md #287), so the rim is a radius and not a pair of edges. `pad`
-	// is what to keep clear of it; retail keeps nothing clear, because its pin
-	// circle already lies outside the disc.
 	const float rim = radius - pad > 1.0f ? radius - pad : 1.0f;
 	if (r > rim && r > 0.0f) {
 		u *= rim / r;
@@ -634,14 +571,12 @@ Minimap* minimap_open(const char* mapPath, int trackId, const char* hudBunPath,
 	m->originX = originX;
 	m->originY = originY;
 	m->span = span;
-	// A zero zoom would divide by zero in Tick's `0.3f / zoom`. No shipped
-	// record carries one -- the three values in the PC table are 1, 1.5 and 2 --
-	// so this is a guard, not a stand-in for an unread field.
+	// Guards the division by zoom. No shipped record has a 0.
 	m->zoom = (zoom > 0.0f) ? zoom : 1.0f;
 
 	char b[700];
-	// Native size, not TRACKMAP_MAX_DIM: a 0.2-wide window of the art is
-	// blown up to fill the panel, so halved source texels would show.
+	// Full size: a small part of the art is blown up to fill the panel, so halving it
+	// would show.
 	if (trackmap_load(&m->map, mapPath, trackId, TRACKMAP_FULL_DIM)) {
 		if (log) {
 			snprintf(b, sizeof(b), "minimap: TRACKMAP%d loaded (%dx%d), art origin "
@@ -655,20 +590,13 @@ Minimap* minimap_open(const char* mapPath, int trackId, const char* hudBunPath,
 		log(b);
 	}
 
-	// Global\HudTexturesGlobal.tpk is the second of InGameCommon.bun's two
-	// containers; texpack_load() scans the whole file, so no offset is needed.
-	// The file is 1.5 MB and is held only for the three decodes below.
+	// The HUD textures. The pack is only held for these decodes.
 	TexPack pack;
 	if (texpack_load_shared(hudBunPath, &pack)) {
 		for (int i = 0; i < MM_SAT; i++) {
 			const TexPackEntry* e = texpack_find(&pack, kTexHash[i]);
-			// maxDim 0: these are 128x128 and smaller already, and the compass
-			// is 32x16 -- halving any of them would be visible.
-			// The mask is a shape and the frame a rim, not translucencies (see
-			// texpack.h, and the frame's own note in minimap_draw): both are
-			// authored to sit over the 3D view, and this panel has only black
-			// behind it, which left the ring a middling grey instead of the
-			// light one retail draws.
+			// maxDim 0: these are small already, so no downscaling. The mask and ring
+			// have their alpha rescaled to opaque, see minimap.h.
 			const bool got = e && (i == MM_MASK || i == MM_BORDER
 				? texpack_decode_entry_alpha_full(e, &m->tex[i], &m->sub[i])
 				: texpack_decode_entry(e, 0, false, &m->tex[i], &m->sub[i]));
@@ -688,6 +616,7 @@ Minimap* minimap_open(const char* mapPath, int trackId, const char* hudBunPath,
 			"no frame, no compass", hudBunPath, g_texpackFail.stage);
 		log(b);
 	}
+	// The satellite, from the free-roam pack.
 	if (freeRoamBunPath && texpack_load_shared(freeRoamBunPath, &pack)) {
 		for (int i = MM_SAT; i < MM_COUNT; i++) {
 			const TexPackEntry* e = texpack_find(&pack, kTexHash[i]);
@@ -724,10 +653,6 @@ void minimap_close(Minimap* m) {
 	free(m);
 }
 
-// Re-textures the one map widget, which is the whole of what the engine does
-// when the map has to show a route (see minimap.h). `mapPath` is the file for
-// `trackId`; the placement comes from that track's own record, because the
-// caller already has the TrackDb open and this file does not keep one.
 bool minimap_set_track(Minimap* m, const char* mapPath, int trackId,
 		float originX, float originY, float span, float zoom,
 		void (*log)(const char*)) {
@@ -736,10 +661,8 @@ bool minimap_set_track(Minimap* m, const char* mapPath, int trackId,
 		return false;
 	if (m->map.valid && m->map.trackId == trackId)
 		return true;
-	// The art the panel is pointing at is freed by trackmap_load() before the
-	// new one is read, so a failed read leaves no map rather than the old one.
-	// The window image keeps pointing at &m->map.tex either way, which is a
-	// fixed address inside the struct.
+	// trackmap_load() frees the old art first, so a failed read leaves no map. The window
+	// image points at &m->map.tex, whose address doesn't change.
 	if (!trackmap_load(&m->map, mapPath, trackId, TRACKMAP_FULL_DIM)) {
 		if (log) {
 			snprintf(b, sizeof(b), "minimap: %s MISSING -- no map art for track %d",
@@ -770,8 +693,7 @@ bool minimap_map_art(const Minimap* m, C2D_Image* out, float* originX, float* or
 		float* span) {
 	if (!m)
 		return false;
-	// The placement holds without the art: the markers still go where they
-	// belong over an empty panel.
+	// The placement holds without the art, so markers can still be placed.
 	*originX = m->originX;
 	*originY = m->originY;
 	*span = m->span;
@@ -829,40 +751,17 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 	worldX += m->panX;
 	worldY += m->panY;
 
-	// Tick's own rotation decision: rotate only on option value 2.
-	//
-	// The angle is derived rather than transcribed. Tick does
-	// FEngSetRotationZ(mapImage, -bATan(dir.y, dir.x) in degrees), but neither
-	// bATan's zero direction nor FEngSetRotationZ's sign is established
-	// anywhere this port can read, and the pair is only self-consistent up to a
-	// quarter turn (Tick gives the compass -angle + 270, i.e. the map's angle
-	// less 90, which cannot both be right under one convention). So the
-	// relationship is worked out from the art instead, which is unambiguous:
-	//
-	//   The unrotated art has north up: artY = (originY - worldY) / span, so
-	//   the V axis runs south. Screen +x is world +X, screen +y is world -Y.
-	//   The car's forward in that frame is (cos yaw, -sin yaw). citro2d rotates
-	//   content by (x cos - y sin, x sin + y cos), which on a y-down screen is
-	//   clockwise for a positive angle. Solving for the angle that sends the
-	//   car's forward to screen up (0, -1) gives yaw - pi/2.
+	// The map only turns in Rotate mode. The art has north up, so on screen the car's
+	// forward is (cos yaw, -sin yaw), and citro2d turns clockwise for a positive angle:
+	// yaw - pi/2 brings that forward to screen up.
 	const float full = headingRad - (float)M_PI * 0.5f;
 	const float mapAngle = (mode == MINIMAP_MODE_ROTATE) ? full : 0.0f;
-	// The car icon's art points up. In rotate mode the map has already turned
-	// the car's heading to the top of the screen, so the icon stays put; in
-	// static mode it carries the whole turn itself.
+	// The car icon's art points up. In Rotate mode the map has done the turning; in
+	// Static mode the icon carries it.
 	const float carAngle = mapAngle - full;
 
-	// PORT (TASKS.md #287), the user 2026-10-27: "making the minimap on the
-	// bottom screen in-game a big circle instead like what you see on PC
-	// (PC's is a smaller circle but still, this just looks ugly)". Retail's
-	// minimap is a circle and always was -- MINIMAP_MASK is a filled disc in
-	// alpha and MINIMAP_BORDER a quarter-arc centred on its own tile, four of
-	// which ring it -- and the full-width rectangle was this port's deviation
-	// (minimap.h, "What this port does differently"). The panel goes back to
-	// retail's shape, at the biggest size the touch screen holds: the circle
-	// inscribed in the rect the caller gives, centred in it. Every measurement
-	// below is then retail's own again over a square widget -- the aperture is
-	// one window across the diameter, not across a short axis.
+	// The round panel is a square centred in the caller's rectangle; the disc is
+	// inscribed in it.
 	const float panelX = x, panelY = y, panelW = w, panelH = h;
 	const float panel = (w < h) ? w : h;
 	// The widget is sized by its frame, not by its disc: MINIMAP_BORDER's soft
@@ -898,10 +797,8 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 	const float cx = x + w * 0.5f;
 	const float cy = y + h * 0.5f;
 
-	// The map and its mask are bounded by the widget square -- the rotated
-	// quad is bigger than it, and the mask only covers the square, so nothing
-	// outside may survive. Everything after the mask is bounded by the panel,
-	// which is what gives the frame's skirt its room.
+	// The turned map quad is bigger than the square and the mask only covers the square,
+	// so clip both to it. The ring and icons get the whole panel.
 	mmScissor(x, y, w, h);
 
 	// AutoFrame (see MM_AF_MAX_X): the target shift and zoom borrow for this
@@ -969,10 +866,8 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 	const float half = (side * 0.5f / shortAxis) * window;
 
 	if (m->map.valid) {
-		// trackmap_load() left subtex describing the whole image inside a
-		// padded power-of-two texture: left 0, top 1, right srcW/texW,
-		// bottom 1 - srcH/texH. Re-derive those two fractions rather than
-		// assume the map was not padded or downscaled.
+		// The picture sits in a padded power-of-two texture, so the window's fractions
+		// are scaled to the part it fills.
 		const float fx = m->map.subtex.right - m->map.subtex.left;
 		const float fy = m->map.subtex.top - m->map.subtex.bottom;
 
@@ -1036,25 +931,14 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 		C2D_ImageTint rim;
 		C2D_PlainImageTint(&rim, MM_RGBA(255, 255, 255, MM_BORDER_ALPHA), 1.0f);
 		C2D_SetTintMode(C2D_TintMult);
-		// Half a pixel short of the arc's centre, on both axes. A quarter's art
-		// stops at texel 79 and its centre is texel 80, so two quarters abut
-		// exactly at the circle's centre line -- but the art is drawn larger
-		// than 1:1 here, and the pixel beside that line samples a kernel that
-		// reaches texel 80, which is transparent. Both sides lose a fifth of
-		// their alpha and the ring shows a hairline at each compass point. The
-		// nudge puts texel 79's own centre under that pixel's centre instead,
-		// so the kernel stays inside the art: 16*bs - (0.5*bs - 0.5), which is
-		// an eighth of a pixel at this size and leaves the four arcs concentric
-		// to well under a pixel.
+		// The offset from tile centre to arc centre, less a fraction of a pixel. The
+		// quarters meet at the edge of their art, and without the nudge the filtering
+		// picks up the clear texels beyond it and leaves a hairline at each join.
 		const float ox = MM_BORDER_ARC_C * w - (0.5f * bs - 0.5f);
 		const float oy = MM_BORDER_ARC_C * h - (0.5f * bsy - 0.5f);
 		for (int k = 0; k < 4; k++) {
-			// C2D turns an image about its own centre, and the arc's centre is
-			// not that -- it is MM_BORDER_ARC_C further along both axes. The
-			// tile is placed so the ARC's centre lands on the circle's, which
-			// is what HUD_SingleRace.fng does with its own +-16 (above) and is
-			// the whole of it: four tiles sharing a TILE centre overlap and
-			// composite to the four bright blocks #287 was raised about.
+			// citro2d turns an image about its own centre, so place the tile such that
+			// the arc's centre lands on the circle's.
 			const float a = (float)k * (float)M_PI * 0.5f;
 			const float c = cosf(a), sn = sinf(a);
 			C2D_DrawImageAtRotated(m->img[MM_BORDER],
@@ -1064,15 +948,8 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 		C2D_SetTintMode(C2D_TintSolid);
 	}
 
-	// The static markers. AddStaticElement is handed a world point and the
-	// panel shows `2 * half` of art across `side` pixels, so a marker's offset
-	// from the car is its art-space offset at that scale, turned by the map's
-	// own rotation. Drawn above the map and below the frame, the compass and
-	// the car, which is the order their depths already put them in.
-	//
-	// The panel's short axis is one window (see above), and the limit is
-	// retail's: 10 windows while the GPS is engaged or the stage is 0,
-	// otherwise 1.
+	// The markers: each one's world offset from the panel's centre, scaled to pixels and
+	// turned with the map. perArt is screen pixels per unit of art.
 	const float perArt = (m->span > 0.0f && half > 0.0f) ? side / (2.0f * half) : 0.0f;
 	const float ca = cosf(mapAngle);
 	const float sa = sinf(mapAngle);
@@ -1137,8 +1014,7 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 	float cutX[8], cutY[8];
 	int cutN = 0;
 	if (markers && markerCount > 0 && perArt > 0.0f) {
-		// The widget colour multiplies the texels, as the engine's vertex
-		// colour does -- C2D_TintSolid would replace them instead.
+		// The colour multiplies the texels; citro2d's default tint would replace them.
 		C2D_SetTintMode(C2D_TintMult);
 		for (int i = 0; i < markerCount; i++) {
 			int slot = -1;
@@ -1184,7 +1060,7 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 			C2D_ImageTint tint;
 			u32 col = kElementColor[el < MINIMAP_ELEM_COUNT ? el : MINIMAP_ELEM_NONE];
 			if (markers[i].dim)
-				col = (col & 0x00FFFFFFu) | 0x80000000u;
+				col = (col & 0x00FFFFFFu) | 0x80000000u; // half alpha
 			C2D_PlainImageTint(&tint, col, 1.0f);
 			if (cut) {
 				// Only the map's side of the cut: the HUD over the other half
@@ -1198,14 +1074,12 @@ void minimap_draw(Minimap* m, float worldX, float worldY, float headingRad,
 				}
 			}
 			if (markers[i].turns) {
-				// The same transform the player's own icon gets below, with
-				// this marker's heading in place of the camera's.
+				// Turned by its own heading, as the player's icon is below.
 				C2D_DrawImageAtRotated(m->img[slot], sx, sy, 0.2f,
 					mapAngle - (markers[i].heading - (float)M_PI * 0.5f), &tint,
 					MM_MARKER_W / (float)m->sub[slot].width,
 					MM_MARKER_H / (float)m->sub[slot].height);
 			} else {
-				// Upright: a shop or an event start does not face anywhere.
 				C2D_DrawImageAt(m->img[slot], sx - MM_MARKER_W * 0.5f,
 					sy - MM_MARKER_H * 0.5f, 0.2f, &tint,
 					MM_MARKER_W / (float)m->sub[slot].width,

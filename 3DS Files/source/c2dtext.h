@@ -1,3 +1,5 @@
+// Text measuring that matches what citro2d actually draws, for fonts whose
+// textScale is not 1.
 #pragma once
 
 #include <citro2d.h>

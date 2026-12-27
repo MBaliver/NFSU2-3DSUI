@@ -13,7 +13,7 @@
   </a>
   <img src="https://img.shields.io/badge/Plataforma-New%203DS%20%2F%202DS%20XL-2A3038?style=for-the-badge&labelColor=14171C" alt="Exclusivo New 3DS">
   <a href="https://github.com/Octoblimp/NFSU2-3DS">
-    <img src="https://img.shields.io/badge/Base-Octoblimp%20v1.0.4-2A3038?style=for-the-badge&labelColor=14171C" alt="Baseado no Octoblimp v1.0.4">
+    <img src="https://img.shields.io/badge/Base-Octoblimp%20v1.0.7-2A3038?style=for-the-badge&labelColor=14171C" alt="Baseado no Octoblimp v1.0.7">
   </a>
   <img src="https://img.shields.io/badge/Idiomas-8-2A3038?style=for-the-badge&labelColor=14171C" alt="8 Idiomas">
   <a href="LICENSE">
@@ -47,7 +47,7 @@
 
 ---
 
-Um fork focado em UX/UI do [Octoblimp/NFSU2-3DS](https://github.com/Octoblimp/NFSU2-3DS) (atualizado com o upstream `v1.0.4`): um port homebrew nativo e não oficial da versão de PC de **Need for Speed: Underground 2** para **New Nintendo 3DS / New 3DS XL / New 2DS XL**.
+Um fork focado em UX/UI do [Octoblimp/NFSU2-3DS](https://github.com/Octoblimp/NFSU2-3DS) (atualizado com o upstream `v1.0.7`): um port homebrew nativo e não oficial da versão de PC de **Need for Speed: Underground 2** para **New Nintendo 3DS / New 3DS XL / New 2DS XL**.
 
 Este é o **próprio jogo de PC** — não um remake. O código foi obtido por engenharia reversa do `SPEED2.EXE` e reimplementado em C (usando a versão de GameCube como referência de console). O jogo roda com os arquivos convertidos da **sua própria cópia de PC**; **nenhum dado protegido por direitos autorais do jogo é distribuído** neste repositório ou nas releases.
 
@@ -215,7 +215,7 @@ Todas as melhorias abaixo ficam dentro do executável do 3DS, mantendo total com
 - Um **New 3DS, New 3DS XL ou New 2DS XL** com Custom Firmware (**Luma3DS**) e **FBI**.
 - **Firmware DSP** extraído para o áudio:
   - Abra o **Rosalina** (`L + D-Pad Baixo + SELECT`) → **Miscellaneous options** → **Dump DSP firmware**.
-  - Isso cria `sdmc:/3ds/dspfirm.cdc` (para `.3dsx`) ou `sdmc:/dspfirm.cdc` (para `.cia` — se só existir em `/3ds/dspfirm.cdc`, copie também para a raiz do SD em `sdmc:/dspfirm.cdc`).
+  - Isso cria `sdmc:/3ds/dspfirm.cdc`. O `.cia` e o `.3dsx` procuram o arquivo ali e na raiz do SD (`sdmc:/dspfirm.cdc`), então qualquer um dos dois lugares serve.
 - **Sua própria cópia de PC** de *Need for Speed: Underground 2* (a pasta onde fica o `SPEED2.EXE`).
   - Testado com a **versão americana (US) atualizada para v1.2**. Outras versões/patches não têm garantia de funcionamento.
 - Cerca de **2,6 GB** livres no cartão SD.
@@ -262,6 +262,9 @@ Já tem a pasta `sdmc:/nfsu2` funcionando?
 2. **Instale e Jogue:**
    - Baixe o **`NFSU2-3DS.cia`** na página de [**Releases**](https://github.com/MBaliver/NFSU2-3DSUI/releases/latest) deste repositório (ou [compile a partir do código-fonte](#compilando-a-partir-do-código-fonte-build)).
    - Instale pelo **FBI** e abra pelo **Menu HOME**.
+
+> [!NOTE]
+> **O CIA fica na tela preta, mas o `.3dsx` funciona?** Se o seu New 3DS teve a região trocada (um console japonês passado para EUA, por exemplo), configurações que sobraram da região antiga podem impedir o CIA de reiniciar no modo de memória de 178 MB. Faça um backup da NAND e siga "Fixing locale-related issues" no [guia de troca de região](https://3ds.hacks.guide/region-changing). Jogos instalados e saves ficam; as configurações do sistema e os Miis são apagados.
 
 > [!NOTE]
 > **CIA vs `.3dsx`:** Dê preferência ao **`.cia`** em hardware real — apenas o CIA recebe o modo de memória estendida de 178 MB do New 3DS. A primeira execução cria automaticamente `sdmc:/nfsu2_config.txt` apontando para `/nfsu2`. Perfis e saves ficam em `sdmc:/nfsu2/SAVE/` e `sdmc:/nfsu2/profiles/` e nunca são tocados pelo Data Setup. Se algum arquivo obrigatório estiver faltando, o jogo exibe uma tela de diagnóstico indicando o caminho exato.
