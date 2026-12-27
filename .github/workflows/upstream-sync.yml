@@ -39,12 +39,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ inputs.base || 'master' }}
+          ref: master
 
       - name: Find the upstream release
         id: find
         env:
           IN_TAG: ${{ inputs.tag }}
+          BASE: ${{ inputs.base }}
           OPEN_PR: ${{ github.event_name == 'schedule' || inputs.open_pr }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -52,6 +53,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # The scripts as master has them, even when merging into an older base.
           git archive origin/master tools/upstream-sync | tar -x -C "$RUNNER_TEMP"
+          [ -z "$BASE" ] || git checkout -q --detach "$BASE"
           git remote add upstream https://github.com/Octoblimp/NFSU2-3DS.git
           git fetch -q --force upstream master '+refs/tags/*:refs/tags/*'
           TAG="${IN_TAG:-$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)}"
