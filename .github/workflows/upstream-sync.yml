@@ -88,7 +88,8 @@ jobs:
         run: |
           dkp-pacman -Sy --noconfirm --needed 3ds-zlib > /dev/null
           BIN="$RUNNER_TEMP/bin"; mkdir -p "$BIN"; cd "$BIN"
-          curl -fsSL -o makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip
+          # makerom 0.19 needs glibc 2.38, newer than the devkitarm image has.
+          curl -fsSL -o makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip
           curl -fsSL -o bannertool.zip https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
           unzip -q makerom.zip && unzip -q -j bannertool.zip linux-x86_64/bannertool
           chmod +x makerom bannertool
