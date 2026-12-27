@@ -1,0 +1,147 @@
+# Every day: if Octoblimp/NFSU2-3DS has a release tag this fork has not merged,
+# merge it (tools/upstream-sync), build the CIA and open a pull request into master.
+# Conflicts it cannot settle safely are left in a draft PR, listed in its text.
+# It never merges the PR or publishes a release.
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "23 10 * * *"   # 07:23 in Brasília
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag to merge (empty = the latest)"
+        required: false
+      base:
+        description: "Branch or commit to merge into (empty = master)"
+        required: false
+      open_pr:
+        description: "Push the branch and open the pull request"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency: upstream-sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - name: Tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git python3 curl unzip jq ca-certificates > /dev/null
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.base || 'master' }}
+
+      - name: Find the upstream release
+        id: find
+        env:
+          IN_TAG: ${{ inputs.tag }}
+          OPEN_PR: ${{ github.event_name == 'schedule' || inputs.open_pr }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The scripts as master has them, even when merging into an older base.
+          git archive origin/master tools/upstream-sync | tar -x -C "$RUNNER_TEMP"
+          git remote add upstream https://github.com/Octoblimp/NFSU2-3DS.git
+          git fetch -q --force upstream master '+refs/tags/*:refs/tags/*'
+          TAG="${IN_TAG:-$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)}"
+          BR="upstream-sync/$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "branch=$BR" >> "$GITHUB_OUTPUT"
+          echo "open_pr=$OPEN_PR" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$TAG" HEAD; then
+            echo "$TAG is already merged."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          elif [ "$OPEN_PR" = true ] && git ls-remote --exit-code --heads origin "$BR" > /dev/null; then
+            echo "$BR already exists: its pull request is open or was handled."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge
+        id: merge
+        if: steps.find.outputs.skip != '1'
+        env:
+          TAG: ${{ steps.find.outputs.tag }}
+          BR: ${{ steps.find.outputs.branch }}
+        run: |
+          git checkout -q -b "$BR"
+          LEFT=$("$RUNNER_TEMP/tools/upstream-sync/sync.sh" "$TAG" "$RUNNER_TEMP/report.md")
+          echo "left=$LEFT" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the CIA
+        id: build
+        if: steps.merge.outputs.left == '0'
+        continue-on-error: true
+        run: |
+          dkp-pacman -Sy --noconfirm --needed 3ds-zlib > /dev/null
+          BIN="$RUNNER_TEMP/bin"; mkdir -p "$BIN"; cd "$BIN"
+          curl -fsSL -o makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip
+          curl -fsSL -o bannertool.zip https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
+          unzip -q makerom.zip && unzip -q -j bannertool.zip linux-x86_64/bannertool
+          chmod +x makerom bannertool
+          cd "$GITHUB_WORKSPACE"
+          python3 tools/pica_output_check.py
+          # make cannot cope with the space in "3DS Files".
+          cp -a "3DS Files" "$RUNNER_TEMP/b"
+          make -C "$RUNNER_TEMP/b" -j"$(nproc)" cia MAKEROM="$BIN/makerom" BANNERTOOL="$BIN/bannertool"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outcome == 'success'
+        with:
+          name: NFSU2-3DS-${{ steps.find.outputs.tag }}
+          path: |
+            ${{ runner.temp }}/b/NFSU2-3DS.cia
+            ${{ runner.temp }}/b/NFSU2-3DS.3dsx
+
+      - name: Pull request
+        if: steps.merge.outcome == 'success' && steps.find.outputs.open_pr == 'true'
+        env:
+          TOKEN: ${{ github.token }}
+          TAG: ${{ steps.find.outputs.tag }}
+          BR: ${{ steps.find.outputs.branch }}
+          LEFT: ${{ steps.merge.outputs.left }}
+          BUILD: ${{ steps.build.outcome }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git push -q origin "HEAD:refs/heads/$BR"
+          DRAFT=false
+          if [ "$LEFT" != 0 ]; then
+            DRAFT=true; STATE="⚠️ Ficaram **$LEFT arquivo(s) em conflito**, com os marcadores no commit. O CIA não foi compilado."
+          elif [ "$BUILD" = success ]; then
+            STATE="✅ Fusão sem conflitos pendentes. O CIA e o .3dsx estão nos artefatos da [execução]($RUN)."
+          else
+            DRAFT=true; STATE="❌ A fusão não deixou conflitos, mas **a compilação falhou**: veja o log da [execução]($RUN)."
+          fi
+          {
+            echo "Upstream [\`$TAG\`](https://github.com/Octoblimp/NFSU2-3DS/releases/tag/$TAG) do Octoblimp/NFSU2-3DS."
+            echo
+            echo "$STATE"
+            echo
+            cat "$RUNNER_TEMP/report.md"
+            echo
+            echo "### Antes de fazer o merge"
+            echo
+            echo "- [ ] Conferir os itens acima"
+            echo "- [ ] Passar as novidades do upstream para README.md, README.pt-BR.md e docs/index.html"
+            echo "- [ ] Teste no Azahar (free roam, menu de pausa, pós-corrida)"
+            echo "- [ ] Release \`$TAG-ui.1\` só com o CIA, notas EN/PT-BR"
+          } > "$RUNNER_TEMP/body.md"
+          jq -n --arg t "Merge upstream $TAG" --arg h "$BR" --rawfile b "$RUNNER_TEMP/body.md" \
+            --argjson d "$DRAFT" '{title: $t, head: $h, base: "master", body: $b, draft: $d}' |
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls" -d @- | jq -r .html_url
+
+      - name: Fail on a broken build
+        if: steps.build.outcome == 'failure'
+        run: exit 1
