@@ -42,16 +42,13 @@ AccessControlInfo:
   #   80MB "dev2" : 80MB app / 28MB system / 20MB base
   #   96MB "dev1" : 96MB app / 12MB system / 20MB base
   #
-  # The port is New 3DS only, so SystemModeExt below is the one that counts. On an
-  # original 3DS this only has to start the app far enough to refuse to run (main.c
-  # refuseOld3DS).
-  #
-  # The HOME Menu cannot stay resident in 12MB of SYSTEM, so the console closes it to
-  # start the title and restarts into it on exit, as with retail titles that use
-  # extended memory.
+  # This edition is the New 3DS's, so SystemModeExt below is the one that counts. On an
+  # Old 3DS it only has to start far enough to say which CIA to install (main.c
+  # refuseOld3DS). 64MB for that: with 96MB the HOME Menu crashes on such a console
+  # before the game starts.
   #
   # Only the CIA gets this: a .3dsx has the memory of whichever title launched it.
-  SystemMode                    : 96MB
+  SystemMode                    : 64MB
   IdealProcessor                : 0
   # A bit mask: 3 allows threads on cores 0 and 1.
   AffinityMask                  : 3

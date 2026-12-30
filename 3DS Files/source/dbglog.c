@@ -11,6 +11,7 @@
 //    allocation to stall on: each run overwrites clusters the file already owns.
 
 #include "dbglog.h"
+#include "edition.h"
 #include <3ds.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,6 +43,7 @@ static s32 s_prio;        // the writer's, one below the main thread
 static volatile bool s_run;
 static bool s_inited;
 static bool s_started;   // dbglog_start(true) opened the file
+static bool s_quiet;     // dbglog_quiet()
 static bool s_disabled;  // dbglog_start(false), or the file would not open
 
 static FS_Archive s_arch;
@@ -208,6 +210,8 @@ static void submitLine(const char* a, u32 na, const char* b, u32 nb, bool newlin
 
 // submitLine(), with the main thread's time in it counted.
 static void submit(const char* a, u32 na, const char* b, u32 nb, bool newline) {
+	if (s_quiet || (s_disabled && s_inited))
+		return;
 	const u64 t0 = svcGetSystemTick();
 	submitLine(a, na, b, nb, newline);
 	if (!threadGetCurrent())   // NULL is the main thread
@@ -265,7 +269,13 @@ void dbglog_init(void) {
 }
 
 bool dbglog_on(void) {
-	return !s_disabled;
+	return !s_disabled && !s_quiet;
+}
+
+void dbglog_quiet(const char* line) {
+	s_quiet = false;
+	dbglog_line(NULL, line);
+	s_quiet = true;
 }
 
 void dbglog_start(bool on) {
@@ -308,7 +318,7 @@ void dbglog_start(bool on) {
 		prio = 0x3F;
 	s_run = true;
 	s_prio = prio;
-	s_thread = threadCreate(writerThread, NULL, 16 * 1024, prio, -1, false);
+	s_thread = threadCreate(writerThread, NULL, 16 * 1024, prio, EDITION_ANY_CORE, false);
 	if (!s_thread) {
 		// No thread: every line is written by its caller. The file still keeps its
 		// size, which is the half that removes the stall.

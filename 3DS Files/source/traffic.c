@@ -316,27 +316,39 @@ static void nodeOn(TrafficNode* nd, float localD) {
 	}
 }
 
+// Holds a node to `cap`, and notes that the walk's speeds moved.
+static inline void scrubTo(TrafficCar* c, TrafficNode* nd, float cap) {
+	if (cap < nd->speed) {
+		nd->speed = cap;
+		c->scrubbed = false;
+	}
+}
+
 // Smooths the walk's speeds so that a car slows in good time for a corner and picks
 // up gradually after it: no node may be faster than its neighbour by more than
 // TR_SCRUB_PER_M a metre (ScrubSpeeds 0x80036CD8).
 static void scrubSpeeds(TrafficCar* c) {
+	// A pass that moves nothing leaves nothing for the next one until the nodes change.
+	if (c->scrubbed)
+		return;
+	c->scrubbed = true;
 	int lastCap = -1;
 	for (int k = 0; k < c->nNodes; k++) {
 		TrafficNode* nd = &c->node[k];
 		if (nd->cap < TR_NO_CAP) {
-			nd->speed = fminf(nd->speed, nd->cap);
+			scrubTo(c, nd, nd->cap);
 			lastCap = k;
 		}
 	}
 	for (int k = lastCap - 1; k >= 0; k--) {
 		const TrafficNode* b = &c->node[k + 1];
 		TrafficNode* a = &c->node[k];
-		a->speed = fminf(a->speed, b->speed + TR_SCRUB_PER_M * (b->s - a->s));
+		scrubTo(c, a, b->speed + TR_SCRUB_PER_M * (b->s - a->s));
 	}
 	for (int k = 1; k < c->nNodes; k++) {
 		const TrafficNode* a = &c->node[k - 1];
 		TrafficNode* b = &c->node[k];
-		b->speed = fminf(b->speed, a->speed + TR_SCRUB_PER_M * (b->s - a->s));
+		scrubTo(c, b, a->speed + TR_SCRUB_PER_M * (b->s - a->s));
 	}
 }
 
@@ -453,6 +465,7 @@ static void walkExtend(Traffic* t, TrafficCar* c) {
 	}
 	for (int iter = 0; !c->walkEnded && c->nNodes < TRAFFIC_NODES &&
 			c->node[c->nNodes - 1].s - c->progress < TR_WALK_AHEAD; iter++) {
+		c->scrubbed = false;
 		const TrafficNode* last = &c->node[c->nNodes - 1];
 		const int from = c->walkPoint;
 		const bool fromFwd = c->walkFwd;
@@ -521,14 +534,21 @@ static void walkSample(const TrafficCar* c, float s, float pos[3], float* speed)
 	if (speed) *speed = a->speed + (b->speed - a->speed) * u;
 }
 
+// The way the car points, for where its lane gives no direction.
+static void headingDir(const TrafficCar* c, float dir[2]) {
+	dir[0] = cosf(c->heading);
+	dir[1] = sinf(c->heading);
+}
+
 // Finds where the car is along its lane: sets `progress`, `cur` and `roadZ`, and
 // returns the lane's direction there and how far right of it the car is, m.
 static void walkTrack(TrafficCar* c, float dir[2], float* lateral) {
 	const float q[2] = { c->x, c->y };
-	dir[0] = cosf(c->heading);
-	dir[1] = sinf(c->heading);
 	*lateral = 0.0f;
-	if (c->nNodes < 2) return;
+	if (c->nNodes < 2) {
+		headingDir(c, dir);
+		return;
+	}
 	for (;;) {
 		const TrafficNode* a = &c->node[c->cur];
 		const TrafficNode* b = &c->node[c->cur + 1];
@@ -566,6 +586,8 @@ static void walkTrack(TrafficCar* c, float dir[2], float* lateral) {
 			dir[1] = ey / l;
 			const float px = a->pos[0] + ex * u, py = a->pos[1] + ey * u;
 			*lateral = (q[0] - px) * dir[1] - (q[1] - py) * dir[0];
+		} else {
+			headingDir(c, dir);
 		}
 		return;
 	}
@@ -613,6 +635,7 @@ static void changeLane(Traffic* t, TrafficCar* c, int lane) {
 		nd->cap = cap;
 		if (k > 0) nd->s = s + dist2d(c->node[k - 1].pos, nd->pos);
 	}
+	c->scrubbed = false;
 	scrubSpeeds(c);
 	c->lane = laneAt(c->walkPoint, c->walkFwd, lane);
 	t->laneChanges++;
@@ -622,15 +645,18 @@ static void changeLane(Traffic* t, TrafficCar* c, int lane) {
 static void walkDirAt(const TrafficCar* c, float s, float dir[2]) {
 	int i = c->cur;
 	while (i + 1 < c->nNodes - 1 && c->node[i + 1].s < s) i++;
-	dir[0] = cosf(c->heading);
-	dir[1] = sinf(c->heading);
-	if (c->nNodes < 2) return;
+	if (c->nNodes < 2) {
+		headingDir(c, dir);
+		return;
+	}
 	const float ex = c->node[i + 1].pos[0] - c->node[i].pos[0];
 	const float ey = c->node[i + 1].pos[1] - c->node[i].pos[1];
 	const float l = sqrtf(ex * ex + ey * ey);
 	if (l > 1e-4f) {
 		dir[0] = ex / l;
 		dir[1] = ey / l;
+	} else {
+		headingDir(c, dir);
 	}
 }
 
@@ -774,6 +800,7 @@ static void putCar(Traffic* t, int i, int p, int line) {
 
 	c->lane = lane;
 	c->nNodes = 1;
+	c->scrubbed = false;
 	c->cur = 0;
 	c->walkEnded = false;
 	c->walkPoint = p;

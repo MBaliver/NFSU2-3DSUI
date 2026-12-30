@@ -2,6 +2,8 @@
 #include <3ds.h>
 
 #include "cacheflush.h"
+#include "dbglog.h"
+#include "edition.h"
 
 // The linker's --wrap names (see the Makefile): __real_ is libctru's own flush,
 // and every GSPGPU_FlushDataCache() call in the program lands in __wrap_ below.
@@ -19,7 +21,9 @@ Result __wrap_GSPGPU_FlushDataCache(const void* adr, u32 size)
 {
 	if (!size)
 		return 0;
-	const u64 t0 = svcGetSystemTick();
+	// Timed for the log alone: the Old 3DS edition leaves it out with logging off.
+	const bool timed = !NFS_O3DS || dbglog_on();
+	const u64 t0 = timed ? svcGetSystemTick() : 0;
 	Result r = -1;
 	if (!s_gsp && s_refused < REFUSED_MAX) {
 		r = svcStoreProcessDataCache(CUR_PROCESS_HANDLE, (u32)adr, size);
@@ -30,7 +34,7 @@ Result __wrap_GSPGPU_FlushDataCache(const void* adr, u32 size)
 		r = __real_GSPGPU_FlushDataCache(adr, size);
 	// Only the main thread is counted: other threads' flushes are not part of
 	// its frame time, and the counters are not locked.
-	if (!threadGetCurrent()) {
+	if (timed && !threadGetCurrent()) {
 		const u64 t = svcGetSystemTick() - t0;
 		s_calls++;
 		s_ticks += t;

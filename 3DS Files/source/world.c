@@ -6,6 +6,7 @@
 // bank, the loader thread, committing and dropping sections, the visibility lists
 // and streaming order, world_update(), drawing, and collision.
 #include "world.h"
+#include "edition.h"
 #include "lz4dec.h"
 
 #include <stdio.h>
@@ -79,13 +80,18 @@
 // LOAD keeps the ring of neighbours around the car up, and the gap to DROP is
 // the hysteresis: without it, standing on a boundary re-reads two sections off
 // the SD card every other frame.
+#if NFS_O3DS   // the shorter street of the Old 3DS edition
+#define LOAD_RADIUS  170.0f
+#define DROP_RADIUS  280.0f
+#else
 #define LOAD_RADIUS  260.0f
 #define DROP_RADIUS  420.0f
+#endif
 // Beyond this a section is not drawn: by here the fog (WORLD_FOG_DENSITY,
 // main.c) has already turned it the colour of the horizon, so move the two
 // together. Must stay inside DROP_RADIUS, or the pager drops sections the drawer
 // still wants.
-#define DRAW_RADIUS  400.0f
+#define DRAW_RADIUS  (NFS_O3DS ? 260.0f : 400.0f)
 
 // Which level of detail a prop is drawn at is retail's own choice, made per
 // instance every frame from its size on screen (Speed.elf DrawAScenery
@@ -146,16 +152,17 @@ static int s_instLooks = 0;
 // First, what is allocated later while the world stays resident: the pause, map
 // and SMS screens' texture packs (up to about 13 MB, and the pause screen is the
 // only way out of the world, so it must not fail), and slack for fragmentation.
-#define WORLD_LINEAR_RESERVE  (16u * 1024 * 1024)
+// The Old 3DS edition's packs are an eighth of that (texpack.c).
+#define WORLD_LINEAR_RESERVE  ((NFS_O3DS ? 8u : 16u) * 1024 * 1024)
 // Second, what worldEnter() loads after world_open() and keeps while driving: the
 // car and sim, the HUD, engage, sky and shadow, and the opponents' cars or the
 // free-roam markers. Measured at about 4.4 MB. Too small a reserve shows up as a
 // pause menu that does not open.
-#define WORLD_IN_WORLD_RESERVE ( 5u * 1024 * 1024)
+#define WORLD_IN_WORLD_RESERVE ((NFS_O3DS ? 7u : 5u) * 1024 * 1024)
 // The fallback when the measured budget comes out too small to trust: a third of
 // the linear heap, or 16 MB.
 #define WORLD_BUDGET_DIVISOR 3
-#define WORLD_BUDGET_FALLBACK (16u * 1024 * 1024)
+#define WORLD_BUDGET_FALLBACK ((NFS_O3DS ? 9u : 16u) * 1024 * 1024)
 // The radius pager's cap on street sections, and the number the texture level is
 // sized for. The far scenery is not counted.
 #define WORLD_MAX_RESIDENT 20
@@ -189,7 +196,7 @@ static int s_instLooks = 0;
 // yet. The lists of the drivable sections touching the car's, and of the one
 // STREAM_AHEAD_S ahead, are read as well, into memory nothing wanted needs, and
 // only up to STREAM_KEEP_PCT of the budget.
-#define STREAM_AHEAD_S       3.0f
+#define STREAM_AHEAD_S       (NFS_O3DS ? 5.0f : 3.0f)   // its loads take longer
 #define STREAM_AHEAD_CAP     250.0f
 #define STREAM_NEIGHBOUR_GAP 4.0f      // m between two outlines that still touch
 // Unwanted sections stay resident until a load needs their memory (SwitchZones
@@ -530,6 +537,7 @@ typedef struct {
 	u32   numNeigh;      // outlines touch this one's
 } VisRegion;
 
+#define ANIM_KEPT 8
 struct World {
 	char          dir[320];
 	int           count;
@@ -538,6 +546,8 @@ struct World {
 	float         bbmax[3];
 	int           resident;
 	int           residentNear;   // excludes the pinned far scenery
+	int           animCount;      // SECTION_ANIM sections, the first ANIM_KEPT in animAt
+	u16           animAt[ANIM_KEPT];
 	u32           residentBytes;
 	u32           budget;
 
@@ -773,6 +783,13 @@ static u32 computeTexBaseLevel(const World* w, u32 payloadBytes) {
 		geom += (nearBytes / (u32)nearCount) * WORLD_MAX_RESIDENT;
 
 	u64 allowed = (u64)w->budget * BUDGET_HEADROOM_PCT / 100;
+	// The Old 3DS edition's budget never holds the projection, which is for the New
+	// 3DS's longer street. Half size fits: world_vram_tick() moves most of it to VRAM.
+	if (NFS_O3DS) {
+		wlog("world: tex base level 1 (geometry projection %u KB, %u KB allowed)",
+		     (u32)(geom >> 10), (u32)(allowed >> 10));
+		return 1;
+	}
 	if (geom >= allowed) {
 		// No room for the bank at all at any level. Take the smallest one and
 		// let the pager's own budget check throttle residency; dropping mip
@@ -1891,7 +1908,7 @@ static void loaderStart(World* w) {
 	prio += 1;
 	if (prio > 0x3F)
 		prio = 0x3F;
-	L->thread = threadCreate(loaderThread, L, 16 * 1024, prio, 2, false);
+	L->thread = threadCreate(loaderThread, L, 16 * 1024, prio, EDITION_WORKER_CORE, false);
 	if (!L->thread) {
 		L->thread = threadCreate(loaderThread, L, 16 * 1024, prio, -1, false);
 		wlog("world: core 2 refused the loader thread -- it shares the main thread's core");
@@ -2079,6 +2096,11 @@ World* world_open(const char* dirPath) {
 			s->coremax[k] = rdf32(r, 0x4c + k * 4);
 		}
 		s->flags = rd32(r, 0x58);
+		if (s->flags & SECTION_ANIM) {
+			if (w->animCount < ANIM_KEPT)
+				w->animAt[w->animCount] = (u16)i;
+			w->animCount++;
+		}
 		if (!(s->flags & SECTION_FAR) && s->numVerts && s->numIdx &&
 		    s->memBytes > w->runTarget)
 			w->runTarget = s->memBytes;
@@ -2210,27 +2232,16 @@ int world_instance_lod(const World* w, int number, const float pos[3], u32* seri
 
 Model3D* world_anim_part(const World* w, int part, u32* serial) {
 	*serial = 0;
-	if (!w)
+	if (!w || part < 0 || part >= w->animCount || part >= ANIM_KEPT)
 		return NULL;
-	for (int i = 0; i < w->count; i++) {
-		if (!(w->secs[i].flags & SECTION_ANIM))
-			continue;
-		if (part-- > 0)
-			continue;
-		if (!w->secs[i].model)
-			return NULL;
-		*serial = w->secs[i].serial;
-		return w->secs[i].model;
-	}
-	return NULL;
+	const WorldSection* s = &w->secs[w->animAt[part]];
+	if (s->model)
+		*serial = s->serial;
+	return s->model;
 }
 
 int world_anim_parts(const World* w) {
-	int n = 0;
-	for (int i = 0; w && i < w->count; i++)
-		if (w->secs[i].flags & SECTION_ANIM)
-			n++;
-	return n;
+	return w ? w->animCount : 0;
 }
 
 void world_set_prop_draw(WorldPropDraw fn, void* ud) {
@@ -3319,6 +3330,32 @@ static int streamVictim(const World* w, bool forWanted, const float pos[3]) {
 	return v;
 }
 
+// The Old 3DS's budget does not always hold every wanted section, and a building close
+// ahead would wait for one far behind the car. This is the wanted section `best` may
+// replace, or -1: the last in loading order, if it is well past `best` in it and not near
+// the car.
+#define STREAM_SWAP_RATIO  1.5f
+#define STREAM_SWAP_GAP    40.0f    // m
+#define STREAM_SWAP_NEAR   100.0f   // m
+static int streamFarther(const World* w, int best, const float pos[3]) {
+	if (!NFS_O3DS || w->secs[best].tier != STREAM_WANTED)
+		return -1;
+	float worst = streamRank(w, &w->secs[best], pos, NULL) * STREAM_SWAP_RATIO + STREAM_SWAP_GAP;
+	int v = -1;
+	for (int i = 0; i < w->count; i++) {
+		const WorldSection* s = &w->secs[i];
+		if (!s->model || (s->flags & (SECTION_FAR | SECTION_ANIM)) || s->tier != STREAM_WANTED ||
+				distSqToBox(s, pos) < STREAM_SWAP_NEAR * STREAM_SWAP_NEAR)
+			continue;
+		const float d = streamRank(w, s, pos, NULL);
+		if (d > worst) {
+			worst = d;
+			v = i;
+		}
+	}
+	return v;
+}
+
 // Lowers the budget after a load ran out of memory while inside it, because the heap
 // it was sized from has less in it now, or is too broken up. It comes down to just
 // under what the world holds, so the retry evicts what nobody wants. Never below half
@@ -3345,7 +3382,9 @@ static bool streamMakeRoom(World* w, int best, const float pos[3], bool* changed
 	const bool wanted = c->tier == STREAM_WANTED;
 	const u32 limit = wanted ? w->budget : streamCeiling(w);
 	while (w->residentBytes + w->bankBytes + c->memBytes > limit) {
-		const int v = streamVictim(w, wanted, pos);
+		int v = streamVictim(w, wanted, pos);
+		if (v < 0)
+			v = streamFarther(w, best, pos);
 		if (v < 0) {
 			if (wanted && !w->streamFull) {
 				w->streamFull = true;
@@ -3484,7 +3523,8 @@ static void streamTidy(World* w) {
 // allowed section opens the longest run. `mayEvict` is false for the radius pager,
 // whose sections carry no tiers to judge by. False when this frame makes no room; it
 // may still be making it.
-static bool streamMakeFit(World* w, int best, bool mayEvict, bool* changed) {
+static bool streamMakeFit(World* w, int best, const float pos[3], bool mayEvict,
+		bool* changed) {
 	if (!arena_active())
 		return true;
 	const WorldSection* c = &w->secs[best];
@@ -3555,6 +3595,8 @@ static bool streamMakeFit(World* w, int best, bool mayEvict, bool* changed) {
 					}
 				}
 			}
+			if (v < 0)
+				v = streamFarther(w, best, pos);
 		}
 		if (v < 0) {
 			if (wanted && !w->streamFull) {
@@ -3583,6 +3625,29 @@ static bool loaderQuick(World* w) {
 		return false;
 	for (int k = 0; k < LOADER_QUICK_POLLS && L->busy; k++) {
 		svcSleepThread(LOADER_QUICK_NS);
+		if (LightEvent_TryWait(&L->done)) {
+			L->busy = false;
+			return advanceLoad(w);
+		}
+	}
+	return false;
+}
+
+// The Old 3DS's loader shares the game's core, one priority step below it, and a busy
+// frame leaves it nothing. While a section is on its way the main thread steps aside for
+// this long each frame, and longer for one that is late or belongs in the street now.
+#define LOADER_SHARE_MS      5
+#define LOADER_SHARE_LATE_MS 10
+#define LOADER_LATE_MS       1000
+static bool loaderShare(World* w) {
+	Loader* L = &w->ld;
+	if (!NFS_O3DS || !L->thread)
+		return false;
+	const bool late = w->holeStart || w->secs[L->sec].tier == STREAM_WANTED ||
+		svcGetSystemTick() - L->submitTick > (u64)LOADER_LATE_MS * (SYSCLOCK_ARM11 / 1000);
+	const int ms = late ? LOADER_SHARE_LATE_MS : LOADER_SHARE_MS;
+	for (int k = 0; k < ms; k++) {
+		svcSleepThread(1000000LL);
 		if (LightEvent_TryWait(&L->done)) {
 			L->busy = false;
 			return advanceLoad(w);
@@ -3639,7 +3704,7 @@ bool world_update(World* w, const float pos[3], const float vel[3]) {
 			// The main thread is free while the worker reads: put the free
 			// run back now, away from the in-flight section's blocks.
 			streamTidy(w);
-			return changed;
+			return loaderShare(w) || changed;
 		}
 		L->busy = false;
 		if (advanceLoad(w))
@@ -3658,7 +3723,7 @@ bool world_update(World* w, const float pos[3], const float vel[3]) {
 		if (next < 0)
 			streamTidy(w);
 		else if (streamMakeRoom(w, next, pos, &changed) &&
-		         streamMakeFit(w, next, true, &changed)) {
+		         streamMakeFit(w, next, pos, true, &changed)) {
 			submitSection(w, next);
 			if (loaderQuick(w))
 				changed = true;
@@ -3710,7 +3775,7 @@ bool world_update(World* w, const float pos[3], const float vel[3]) {
 		dropSection(w, worst);
 		changed = true;
 	}
-	if (!streamMakeFit(w, best, false, &changed))
+	if (!streamMakeFit(w, best, pos, false, &changed))
 		return changed;
 
 	submitSection(w, best);
@@ -3919,51 +3984,60 @@ void world_set_lod_view(const World* w, const float eye[3], const float fwd[3],
 #define CAR_LOD_RADIUS 3.0f
 // The size a car must keep to stay at levels A..D (CarBodyLodSwapSize, 0x8033f0a0).
 static const int kCarLodSwap[4] = { 120, 45, 20, 0 };
-int world_car_pixels(const World* w, const float pos[3]) {
-	(void)w;
+static float carPixels(const float pos[3]) {
 	if (!s_lodViewSet || !pos)
-		return 0;
+		return 0.0f;
 	const float R = CAR_LOD_RADIUS;
 	const float vx = pos[0] - s_lodViewEye[0];
 	const float vy = pos[1] - s_lodViewEye[1];
 	const float vz = pos[2] - s_lodViewEye[2];
 	// fcmpu + bge: a NaN falls through to "behind" as well.
-	int P = 0;
+	float P = 0.0f;
 	if (vx * s_lodViewFwd[0] + vy * s_lodViewFwd[1] + vz * s_lodViewFwd[2] >= -R) {
 		const float d2 = vx * vx + vy * vy + vz * vz;
 		const float d = d2 > 5.0e-11f ? sqrtf(d2) : 0.0f;
 		const float dr = d - R;
-		P = (int)(dr > R * 0.5f ? R * s_lodViewH / dr : s_lodViewH + s_lodViewH);
+		P = dr > R * 0.5f ? R * s_lodViewH / dr : s_lodViewH + s_lodViewH;
 	}
 	return P;
 }
 
-// A car's level of detail: steps down from `minLod` while it is under that level's swap
-// size, and -1 (not drawn) at 3 pixels or fewer (CarRenderInfo::Render, 0x80239018).
-int world_car_lod(const World* w, const float pos[3], int minLod) {
-	if (!s_lodViewSet || s_dbgNearLod || !pos)
-		return minLod;
-	const int P = world_car_pixels(w, pos);
+int world_car_pixels(const World* w, const float pos[3]) {
+	(void)w;
+	return (int)carPixels(pos);
+}
+
+// How far below a swap size a car keeps the level it has, so one holding its distance does
+// not flick between two. Old 3DS edition only, whose gloss stops at a level.
+#define CAR_LOD_KEEP 0.9f
+static int pickCarLod(const int swap[4], const float pos[3], int minLod, int was) {
+	const float size = carPixels(pos);
+	const int P = (int)size;
 	if (P <= 3)
 		return -1;
 	int lod = minLod;
-	while (lod < 3 && P < kCarLodSwap[lod])
+	while (lod < 3 && P < swap[lod] &&
+	       !(NFS_O3DS && was >= 0 && was <= lod && size >= (float)swap[lod] * CAR_LOD_KEEP))
 		lod++;
 	return lod;
 }
 
-// PORT: traffic's own swap sizes, each one step further out than retail's.
-static const int kTrafficLodSwap[4] = { 45, 20, 8, 0 };
-int world_traffic_lod(const World* w, const float pos[3], int minLod) {
+// A car's level of detail: steps down from `minLod` while it is under that level's swap
+// size, and -1 (not drawn) at 3 pixels or fewer (CarRenderInfo::Render, 0x80239018).
+int world_car_lod(const World* w, const float pos[3], int minLod, int was) {
+	(void)w;
 	if (!s_lodViewSet || s_dbgNearLod || !pos)
 		return minLod;
-	const int P = world_car_pixels(w, pos);
-	if (P <= 3)
-		return -1;
-	int lod = minLod;
-	while (lod < 3 && P < kTrafficLodSwap[lod])
-		lod++;
-	return lod;
+	return pickCarLod(kCarLodSwap, pos, minLod, was);
+}
+
+// PORT: traffic's own swap sizes, each one step further out than retail's.
+static const int kTrafficLodSwap[4] = { 45, 20, 8, 0 };
+int world_traffic_lod(const World* w, const float pos[3], int minLod, int was) {
+	(void)w;
+	if (!s_lodViewSet || s_dbgNearLod || !pos)
+		return minLod;
+	return pickCarLod(kTrafficLodSwap, pos, minLod, was);
 }
 
 float world_traffic_lod_c_fade(const World* w, const float pos[3]) {
@@ -4005,8 +4079,15 @@ void world_drawn_submitted(const World* w, u32* outCalls, u32* outTris) {
 // The clears, KICK_MAX kicks (the env map's and the reflection's count too),
 // world_draw()'s first for each eye, the light trails' and the smear's copies, the last
 // list and the transfers come to about 24.
+// The Old 3DS edition kicks seldom: every kick is several calls to the system's GPU
+// service, and there each takes its time from this thread.
+#if NFS_O3DS
+#define KICK_TICKS (SYSCLOCK_ARM11 / 250)    // 4 ms
+#define KICK_MAX   5
+#else
 #define KICK_TICKS (SYSCLOCK_ARM11 / 2000)   // 0.5 ms of recording a list
 #define KICK_MAX   14
+#endif
 
 // citro3d's context (its internal.h). The first member is the gxCmdQueue_s that
 // C3D_Init() binds to GX, which is all a kick needs.
@@ -4164,6 +4245,7 @@ void world_draw(const World* w, const C3D_Mtx* vp, const float pos[3],
 	// Section positions are taken relative to the camera (model3d.h).
 	model3d_set_world_origin(s_lodViewSet ? s_lodViewEye : pos);
 	model3d_beam_defer(true);
+	u32 looks = 0;
 	for (int phase = 0; phase < 2; phase++) {
 		const Model3DPhase ph = phase == 0 ? MODEL3D_PHASE_OPAQUE
 			: MODEL3D_PHASE_BLENDED;
@@ -4197,7 +4279,8 @@ void world_draw(const World* w, const C3D_Mtx* vp, const float pos[3],
 				continue;
 			model3d_draw_scene_lod_phase(s->model, vp, ambient, gain, invGamma,
 				farLod, ph);
-			if (s_gpuKicks && s_kicks < KICK_MAX &&
+			// Reading the clock is a system call: the Old 3DS edition looks less often.
+			if (s_gpuKicks && s_kicks < KICK_MAX && (!NFS_O3DS || !(++looks & 7)) &&
 			    svcGetSystemTick() - s_kickLast >= KICK_TICKS)
 				gpuKick();
 			if (ph != MODEL3D_PHASE_OPAQUE)

@@ -2,6 +2,7 @@
 // alive while a load blocks the main thread. See lannet.h.
 
 #include "lannet.h"
+#include "edition.h"
 
 #include <3ds.h>
 
@@ -71,7 +72,7 @@ static void keepStart(void)
     prio -= 3;
     if (prio < 0x18)
         prio = 0x18;
-    s_keep = threadCreate(keepThread, NULL, 8 * 1024, prio, -1, false);
+    s_keep = threadCreate(keepThread, NULL, 8 * 1024, prio, EDITION_ANY_CORE, false);
     if (!s_keep) {
         s_keepRun = false;
         if (s_log)

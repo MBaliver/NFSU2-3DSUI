@@ -30,6 +30,11 @@ typedef struct Vp6Player {
     Handle   y2rEvent;       /* transfer-end event; owned by the service */
     unsigned y2rFrames, y2rFails;
     u64      y2rTicksTotal, y2rTicksMax;   /* system ticks, for the close log */
+    volatile unsigned due;                 /* vp6_player_set_due() */
+    unsigned passed;                       /* frames the last decode skipped to catch up */
+    unsigned passedTotal;
+    u32      vp6Frames;                    /* the same for the bitstream decode */
+    u64      vp6TicksTotal, vp6TicksMax;
 
     /* Two of everything, so the worker thread can prepare the next frame in one buffer
      * while the GPU reads the other. With no worker (threaded == false) only buffer 0
@@ -85,6 +90,10 @@ bool vp6_player_open(Vp6Player *p, const char *path, int downscaleDiv);
 /* Moves to the next video frame and gets it into the texture to draw. Call it after
  * C3D_FrameBegin. False when the clip has ended or on a decode error. */
 bool vp6_player_advance(Vp6Player *p);
+
+/* Tells the player which frame is due. When it is half a second late it goes on from the
+ * last keyframe that is due, so the picture meets the sound again there. */
+void vp6_player_set_due(Vp6Player *p, unsigned frame);
 
 /* Draws the current frame stretched over the boxW x boxH box with its top-left at (boxX,
  * boxY), as the PC's clips fill their .fng's Movie widget. Draws nothing until a frame

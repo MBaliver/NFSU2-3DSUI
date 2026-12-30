@@ -1,4 +1,5 @@
 #pragma once
+#include "edition.h"
 #include <3ds.h>
 #include <stdbool.h>
 
@@ -113,7 +114,7 @@ void display_clamp(DisplaySettings* d);
 // The settings a new profile starts with, and what Default Settings restores: a
 // level, its preset, the clamp (retail FUN_005CEC90). The PC takes the level from
 // a benchmark of the card; the 3DS has one GPU, so it is a constant.
-#define DISPLAY_FIRST_RUN_LEVEL 3
+#define DISPLAY_FIRST_RUN_LEVEL (NFS_O3DS ? 2 : 3)
 void display_first_run(DisplaySettings* d);
 
 // The cap of block value `index` (DISPLAY_FIRST_VALUE .. +DISPLAY_CAPPED-1,

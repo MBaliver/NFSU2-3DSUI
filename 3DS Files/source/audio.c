@@ -5,6 +5,7 @@
 // runs the output stage (mixPump). The rest is called from the game thread.
 
 #include "audio.h"
+#include "edition.h"
 #include "aems.h"
 #include "dbglog.h"
 
@@ -1159,9 +1160,10 @@ bool audioInit(void)
 	// On the New 3DS's core 2, so its card waits and decodes never take time from
 	// the game's core. The world loader (world.c) and the boot movie's decoder
 	// share that core; this thread is above both, and idle almost all the time.
-	s_thread = threadCreate(streamThread, NULL, 16 * 1024, prio, 2, false);
+	s_thread = threadCreate(streamThread, NULL, 16 * 1024, prio, EDITION_WORKER_CORE, false);
 	if (s_thread) {
-		dbglog_line(NULL, "audio: streaming thread on core 2");
+		dbglog_line(NULL, NFS_O3DS ? "audio: streaming thread on the game's core"
+			: "audio: streaming thread on core 2");
 	} else {
 		s_thread = threadCreate(streamThread, NULL, 16 * 1024, prio, -1, false);
 		dbglog_line(NULL, "audio: core 2 refused the streaming thread -- it shares the game's core");

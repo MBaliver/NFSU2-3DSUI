@@ -78,6 +78,7 @@
 #include "options.h"
 #include "display.h"
 #include "controls.h"
+#include "edition.h"
 #include "stereo.h"
 #include "cardb.h"
 #include "carhull.h"
@@ -234,7 +235,14 @@ static u32   g_profSimAhead;   // sims run a frame ahead this window
 static float g_gpuLeadMs;      // the last frame's GPU start ahead of C3D_FrameEnd
 static float g_profCmdPeak;    // the fullest frame's share of the GPU command buffer
 
-static inline void profBegin(ProfSlot s) { g_profMark[s] = svcGetSystemTick(); }
+// The ground and wall probes run hundreds of times a frame, and reading the clock is a
+// system call: the Old 3DS edition does not time them.
+// With logging off it times nothing: no one would read it.
+#define PROF_UNTIMED(s) (NFS_O3DS && ((s) == PROF_GROUND || (s) == PROF_WALLS || !dbglog_on()))
+static inline void profBegin(ProfSlot s) {
+	if (!PROF_UNTIMED(s))
+		g_profMark[s] = svcGetSystemTick();
+}
 
 // The top screen's depth buffer as D24 (3 bytes a pixel) rather than D24S8: nothing
 // uses the stencil byte, and leaving it out cuts depth traffic by a quarter with the
@@ -329,7 +337,10 @@ static void cpuSplitFlush(const char* where) {
 	g_cpuDraws = g_cpuSwitches = 0;
 	g_cpuFrames = 0;
 }
-static inline void profEnd(ProfSlot s) { g_profAcc[s] += svcGetSystemTick() - g_profMark[s]; }
+static inline void profEnd(ProfSlot s) {
+	if (!PROF_UNTIMED(s))
+		g_profAcc[s] += svcGetSystemTick() - g_profMark[s];
+}
 
 // Hitch lines: a world frame over PROF_HITCH_MS is logged on its own with its slots,
 // because a window's mean hides a single stall. "untracked" is the time no slot covers
@@ -499,7 +510,28 @@ static void profHitchCheck(const char* where) {
 // Closes a frame; every PROF_WINDOW frames logs the means and starts a new window.
 // `where` names the state being measured ("world" or a frontend one), whose profiles
 // have nothing in common.
+static float g_quietAfter;   // DbgQuietAfter
 static void profFlush(const char* where) {
+	if (g_quietAfter > 0.0f) {
+		static u64 from, last;
+		static u32 frames;
+		const u64 now = svcGetSystemTick();
+		if (strcmp(where, "world") != 0 || g_profDropFrame || !from)
+			from = last = now;
+		if ((float)(now - from) >= g_quietAfter * (float)SYSCLOCK_ARM11 && ++frames % 60 == 0) {
+			char b[80];
+			const double ms = (double)(now - last) * 1000.0 / SYSCLOCK_ARM11 / 60.0;
+			snprintf(b, sizeof(b), "fps: %.1f (%.1f ms a frame)", 1000.0 / ms, ms);
+			dbglog_quiet(b);
+			last = now;
+		} else if (!frames) {
+			last = now;
+		}
+	}
+	if (NFS_O3DS && !dbglog_on()) {
+		g_profDropFrame = false;
+		return;
+	}
 	if (g_profDropFrame) {
 		g_profDropFrame = false;
 		g_profFrameNo++;
@@ -826,6 +858,7 @@ static void loadTimeEnd(const char* step) {
 //                    mid-frame kicks.
 //   DbgEarlyKick     0 drops the kicks in the env map (after each face and the fold):
 //                    the GPU then starts at world_draw().
+//   DbgPrime         0-3, how the draw after a shader change is covered (g_fogPrime).
 //   DbgSimAhead      0 runs each frame's sim in that frame (see g_simAheadOn).
 //   DbgBlendCut      0 draws blended batches without their alpha test (GREATER 0, which
 //                    drops only fragments that add nothing).
@@ -1107,7 +1140,7 @@ static bool loadConfig(int argc, char** argv, Config* out) {
 	out->dbgGrid = 0;
 	out->dbgHydLevel = -1;
 	out->dbgBottom3ds = -1;
-	out->hydButton = 0;
+	out->hydButton = EDITION_HYD_KEY;
 	out->region = 0;
 	out->dbgFreeRoamPilot = 0.0f;
 	out->dbgOutrunAccept = 0;
@@ -1364,6 +1397,10 @@ static bool loadConfig(int argc, char** argv, Config* out) {
 			out->dbgNoAiLine = atoi(val) != 0;
 		} else if (strcmp(key, "DbgGpuSweep") == 0) {
 			out->dbgGpuSweep = atoi(val);
+		} else if (strcmp(key, "DbgQuietAfter") == 0) {
+			// This many seconds into the world, stop logging and timing, and log
+			// only the frame rate.
+			g_quietAfter = strtof(val, NULL);
 		} else if (strcmp(key, "DbgPerfTour") == 0) {
 			// Runs the look sweep at each of kTourStops in turn (sweepTick()).
 			if (atoi(val) != 0)
@@ -1443,9 +1480,9 @@ static bool loadConfig(int argc, char** argv, Config* out) {
 				{ "CSTICK", 0 }, { "ZL", KEY_ZL }, { "ZR", KEY_ZR }, { "L", KEY_L },
 				{ "R", KEY_R }, { "X", KEY_X }, { "Y", KEY_Y }, { "SELECT", KEY_SELECT },
 			};
-			out->hydButton = 0;
+			out->hydButton = EDITION_HYD_KEY;
 			for (size_t k = 0; k < sizeof(kHydKeys) / sizeof(kHydKeys[0]); k++)
-				if (strcasecmp(val, kHydKeys[k].name) == 0)
+				if (strcasecmp(val, kHydKeys[k].name) == 0 && (kHydKeys[k].key || !NFS_O3DS))
 					out->hydButton = (int)kHydKeys[k].key;
 		} else if (strcmp(key, "DbgTuneBdSweep") == 0) {
 			g_dbgTuneBdSweep = atoi(val) != 0;
@@ -1536,6 +1573,8 @@ static bool loadConfig(int argc, char** argv, Config* out) {
 			g_simAheadOn = atoi(val) != 0;  // 0 is the sim after the GPU wait
 		} else if (strcmp(key, "DbgVramTex") == 0) {
 			g_vramTexCfg = atoi(val);       // 0 all in the linear heap
+		} else if (strcmp(key, "DbgPrime") == 0) {
+			g_fogPrime = (u32)atoi(val);
 		} else if (strcmp(key, "DbgBeamOnePass") == 0) {
 			g_hlOnePass = atoi(val) != 0;
 		} else if (strcmp(key, "DbgNoRefl") == 0) {
@@ -4474,8 +4513,8 @@ static char padGlyphFor(const char* token) {
 	// The shoulder pair: ChooseVinylLayer's "Reorder Layers" (L / R swap).
 	if (strcmp(token, "$JOY_EVENT_FENG_LTRIGGER$") == 0) return 'L';
 	if (strcmp(token, "$JOY_EVENT_FENG_RTRIGGER$") == 0) return 'R';
-	// The PC help bar's button: ZL here, 'l' on the glyph sheet (feHelpShow()).
-	if (strcmp(token, "$JOY_EVENT_FENG_HELP$") == 0)     return 'l';
+	// The PC help bar's button: ZL here, SELECT on an Old 3DS (feHelpShow()).
+	if (strcmp(token, "$JOY_EVENT_FENG_HELP$") == 0)     return EDITION_HELP_GLYPH;
 	return 0;
 }
 
@@ -24719,7 +24758,7 @@ static u32 feTouchKeys(MenuState* m, MenuState* dlg, u32 kDown) {
 		}
 	} else if (touchTapped() && feHelpTapped(m, t->x, t->y)) {
 		keys = KEY_ZL;
-		snprintf(b, sizeof(b), "fe touch: Help tapped -> ZL (Pad_Button4)");
+		snprintf(b, sizeof(b), "fe touch: Help tapped (Pad_Button4)");
 	} else if (!m->navBottom || m->isWorldMap) {
 		s_feTouchSteps = 0;
 	} else if (m->lanKind) {
@@ -26188,6 +26227,17 @@ static char padGlyphOfSlot(int slot) {
 	case 13: return 'e';
 	default: return 0;
 	}
+}
+
+// Draws the button of slot `slot`, `h` pixels of art tall, centred on (cx, cy). The two
+// slots an Old 3DS has no button for show what stands in for them: SELECT and the D-pad.
+static void drawPadGlyphOfSlot(int slot, float cx, float cy, float h, float z) {
+	if (NFS_O3DS && (slot == 0 || slot == 9)) {
+		drawPadGlyphRaw('e', cx - h * 0.55f, cy, h, z);
+		drawPadGlyphRaw('d', cx + h * 0.55f, cy, h, z);
+		return;
+	}
+	drawPadGlyphRaw(padGlyphOfSlot(slot), cx, cy, h, z);
 }
 
 // Draws sheet cell `key` as is, sized and placed as in drawPadGlyph().
@@ -28788,17 +28838,16 @@ static void drawCarSelect(const MenuState* m) {
 	}
 }
 
-// The port needs a New 3DS: ZL / ZR, the C-Stick, the faster CPU and the extra memory.
-// On an original 3DS / 2DS this says so on the top screen and waits for START, HOME
-// or the power button.
+// The New 3DS edition on an original 3DS / 2DS: says which edition that console needs
+// and waits for START, HOME or the power button.
 static void refuseOld3DS(void) {
 	consoleInit(GFX_TOP, NULL);
 	printf("\x1b[2;1HNeed for Speed Underground 2 (3DS port)");
-	printf("\x1b[5;1HThis port needs a New Nintendo 3DS,");
-	printf("\x1b[6;1HNew 3DS XL or New 2DS XL.");
-	printf("\x1b[8;1HIt uses the New 3DS's faster CPU, its");
-	printf("\x1b[9;1Hextra memory and the ZL / ZR buttons and");
-	printf("\x1b[10;1HC-Stick, which this console does not have.");
+	printf("\x1b[5;1HThis is the edition for the New Nintendo");
+	printf("\x1b[6;1H3DS, New 3DS XL and New 2DS XL.");
+	printf("\x1b[8;1HThis console needs the Old 3DS edition:");
+	printf("\x1b[9;1Hinstall NFSU2-O3DS.cia. It uses the same");
+	printf("\x1b[10;1Hgame files and the same saves.");
 	printf("\x1b[13;1HPress START to exit.");
 	while (aptMainLoop()) {
 		hidScanInput();
@@ -28891,20 +28940,21 @@ static bool initPlatformPerf(void) {
 	bool isNew3DS = false;
 	Result n3dsRes = APT_CheckNew3DS(&isNew3DS);
 
-	if (R_SUCCEEDED(n3dsRes) && !isNew3DS) {
-		dlog("platform: original 3DS -- this port is New 3DS only (#264), refusing");
+	if (!NFS_O3DS && R_SUCCEEDED(n3dsRes) && !isNew3DS) {
+		dlog("platform: original 3DS -- this is the New 3DS edition, refusing");
 		refuseOld3DS();
 		return false;
 	}
 	// A failed check is treated as a New 3DS. cpuConfigure() is the call that
 	// reports; osSetSpeedupEnable() keeps libctru's own flag in step.
-	osSetSpeedupEnable(true);
-	const Result cpuRes = cpuConfigure(N3DS_CPU_CLOCK | N3DS_CPU_L2);
+	// The Old 3DS edition asks for neither, whatever it runs on.
+	osSetSpeedupEnable(!NFS_O3DS);
+	const Result cpuRes = NFS_O3DS ? 0 : cpuConfigure(N3DS_CPU_CLOCK | N3DS_CPU_L2);
 
 	// The syscore time slice threads created with core -1 may use.
-	Result cpuLimitRes = APT_SetAppCpuTimeLimit(80);
+	Result cpuLimitRes = APT_SetAppCpuTimeLimit(EDITION_CORE1_PCT);
 
-	int decodeCoreId = 2;
+	int decodeCoreId = EDITION_WORKER_CORE;
 	vp6_set_decode_core(decodeCoreId);
 
 	char b[352];
@@ -28921,16 +28971,20 @@ static bool initPlatformPerf(void) {
 		}
 	}
 	snprintf(b, sizeof(b),
-		"platform: New3DS=%d (check=0x%08lx) speedupEnabled=%d cpuTimeLimit80pct=%s(0x%08lx) "
+		"platform: New3DS=%d (check=0x%08lx) speedupEnabled=%d cpuTimeLimit%dpct=%s(0x%08lx) "
 		"decodeCoreId=%d kernelVersion=0x%08lx",
-		isNew3DS, (unsigned long)n3dsRes, 1,
+		isNew3DS, (unsigned long)n3dsRes, !NFS_O3DS, EDITION_CORE1_PCT,
 		R_SUCCEEDED(cpuLimitRes) ? "ok" : "FAILED", (unsigned long)cpuLimitRes,
 		decodeCoreId, (unsigned long)osGetKernelVersion());
 	dlog(b);
-	snprintf(b, sizeof(b), "platform: 804 MHz + L2 through ptm:sysm -- %s (0x%08lx)",
-		R_SUCCEEDED(cpuRes) ? "ok" : "FAILED, the ExHeader flags alone", (unsigned long)cpuRes);
-	dlog(b);
-	cpuL2Probe("boot");
+	if (NFS_O3DS) {
+		dlog("platform: Old 3DS edition -- 268 MHz, one core");
+	} else {
+		snprintf(b, sizeof(b), "platform: 804 MHz + L2 through ptm:sysm -- %s (0x%08lx)",
+			R_SUCCEEDED(cpuRes) ? "ok" : "FAILED, the ExHeader flags alone", (unsigned long)cpuRes);
+		dlog(b);
+		cpuL2Probe("boot");
+	}
 
 	// Log the APPLICATION memory the console actually granted. app.rsf asks for the
 	// New 3DS's 178 MB region (SystemModeExt), but a .3dsx never sees app.rsf and
@@ -28938,7 +28992,7 @@ static bool initPlatformPerf(void) {
 	// running on a smaller fallback region.
 	u32 appSize = osGetMemRegionSize(MEMREGION_APPLICATION);
 	u32 appUsed = osGetMemRegionUsed(MEMREGION_APPLICATION);
-	u32 wantSize = 178u << 20;
+	u32 wantSize = (NFS_O3DS ? 80u : 178u) << 20;
 	// Azahar can report more memory used than the region holds, so clamp instead
 	// of letting the subtraction wrap.
 	u32 appFree = (appUsed <= appSize) ? (appSize - appUsed) : 0;
@@ -28946,7 +29000,7 @@ static bool initPlatformPerf(void) {
 		"memory: appRegion=%luKB (expected %luKB for %s -- %s) used=%luKB free=%luKB%s "
 		"mallocHeap=%luKB linearHeap=%luKB linearFree=%luKB",
 		(unsigned long)(appSize >> 10), (unsigned long)(wantSize >> 10),
-		"New3DS/178MB",
+		NFS_O3DS ? "Old3DS/80MB" : "New3DS/178MB",
 		appSize >= wantSize ? "OK" : "MISMATCH, fell back",
 		(unsigned long)(appUsed >> 10), (unsigned long)(appFree >> 10),
 		appUsed > appSize ? "(used>region, host figure unreliable)" : "",
@@ -34175,6 +34229,21 @@ static FxZone  g_helpFx[WORLD_MAX_HELP_FX];
 static int     g_helpFxCount = 0;
 static AfxView g_afxView;       // the camera the particles face, kept by worldProjection()
 static CarNeonView g_neonView;
+// Whether a ball round `p` touches the world view worldProjection() last built.
+static bool ballInView(const float p[3], float r) {
+	const CarNeonView* v = &g_neonView;
+	const float d[3] = { p[0] - v->eye[0], p[1] - v->eye[1], p[2] - v->eye[2] };
+	const float z = d[0] * v->fwd[0] + d[1] * v->fwd[1] + d[2] * v->fwd[2];
+	if (z < -r)
+		return false;
+	const float x = d[0] * v->right[0] + d[1] * v->right[1] + d[2] * v->right[2];
+	const float y = d[0] * v->up[0] + d[1] * v->up[1] + d[2] * v->up[2];
+	return fabsf(x) * v->pxX - 200.0f * z <= r * sqrtf(v->pxX * v->pxX + 200.0f * 200.0f) &&
+		fabsf(y) * v->pxY - 120.0f * z <= r * sqrtf(v->pxY * v->pxY + 120.0f * 120.0f);
+}
+// Balls that hold any car, buses too, and its shadow with the low light's slant.
+#define CAR_VIEW_R        10.0f
+#define CAR_SHADOW_VIEW_R 20.0f
 
 // The car being driven. g_worldPos/g_worldYaw are mirrored out of it every
 // frame because the pager, the camera and the overlay all read them, and the
@@ -50118,11 +50187,24 @@ static void introNisPlaceCars(bool first, float dt) {
 		g_introNis.carKeys, INTRO_NIS_SLOTS, g_introNis.t, first, dt, &g_introNis.events);
 }
 
+// Takes the scene's own loading screen down and opens the main loop's frame again.
+static void introNisLoadDown(WorldLoadUi* ui, bool up) {
+	if (!up)
+		return;
+	worldLoadTick(ui);
+	loadpump_arm(NULL, NULL);
+	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	C2D_TargetClear(ui->top, C2D_Color32(0, 0, 0, 255));
+	C2D_TargetClear(ui->bottom, C2D_Color32(0, 0, 0, 255));
+}
+
 // Picks and starts a race-start scene, loaded under the loading screen. Called with
-// the main loop's frame open, like endNisStart(). False when no candidate complies
-// or the scene will not load; the countdown then starts at once (retail
-// IntroNIS_SafeLoad, IntroNIS_SafeUpdate).
-static bool introNisStart(const Config* cfg, RaceRun* rr, C3D_RenderTarget* top, C3D_RenderTarget* bottom) {
+// the main loop's frame open, like endNisStart(), or with `shared`, the loading screen
+// that is already up, and no frame open. False when no candidate complies or the scene
+// will not load; the countdown then starts at once (retail IntroNIS_SafeLoad,
+// IntroNIS_SafeUpdate).
+static bool introNisStart(const Config* cfg, RaceRun* rr, WorldLoadUi* shared,
+		C3D_RenderTarget* top, C3D_RenderTarget* bottom) {
 	char b[256];
 	introNisStop("a new scene");
 	const RaceParams* rp = &rr->race.params;
@@ -50243,7 +50325,7 @@ static bool introNisStart(const Config* cfg, RaceRun* rr, C3D_RenderTarget* top,
 		return false;
 	}
 
-	WorldLoadUi ui = { top, bottom, loadingScreenResident(cfg), 0 };
+	WorldLoadUi ui = { top, bottom, shared ? NULL : loadingScreenResident(cfg), 0 };
 	const bool loadUp = ui.screen != NULL;
 	if (loadUp) {
 		g_loadingScreen.scriptT0 = osGetTime();
@@ -50293,14 +50375,8 @@ static bool introNisStart(const Config* cfg, RaceRun* rr, C3D_RenderTarget* top,
 		g_introNis.sceneM[3][2] = p[2];
 		nis_set_scene_matrix(&g_introNis.scene, (const float (*)[3])g_introNis.sceneM);
 	}
-	if (loadUp) {
-		worldLoadTick(&ui);
-		loadpump_arm(NULL, NULL);
-		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
-		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
-		C2D_TargetClear(bottom, C2D_Color32(0, 0, 0, 255));
-	}
 	if (!ok || !m) {
+		introNisLoadDown(&ui, loadUp);
 		crowd_free(g_introNis.crowd);
 		g_introNis.crowd = NULL;
 		snprintf(b, sizeof(b), "intro nis: IntroNis%02d %s -- the countdown at once", nisNo,
@@ -50333,6 +50409,12 @@ static bool introNisStart(const Config* cfg, RaceRun* rr, C3D_RenderTarget* top,
 	traffic_hide_all(&g_traffic, true);
 	introNisPlaceCars(true, 0.0f);
 	g_camPlaced = false;
+	// The scene can put the car in another section than the start line's: load the
+	// streets around it too, before the loading screen goes.
+	for (int s = 0; s < WORLD_PAGE_IN_STEPS; s++)
+		if (!world_prime(g_world, g_sim.origin))
+			break;
+	introNisLoadDown(&ui, loadUp);
 	{
 		char nm[24];
 		snprintf(nm, sizeof(nm), "IntroNis%02d", nisNo);
@@ -50351,6 +50433,18 @@ static bool introNisStart(const Config* cfg, RaceRun* rr, C3D_RenderTarget* top,
 		g_introNis.slot[3]);
 	dlog(b);
 	return true;
+}
+
+// Starts the scene of a race that was just set up, or its countdown when it has none.
+// `shared` as for introNisStart(). A LAN race has none and waits for its server.
+static void introNisBegin(const Config* cfg, WorldLoadUi* shared, C3D_RenderTarget* top,
+		C3D_RenderTarget* bottom) {
+	if (!g_introNis.pending || g_lanRaceOn)
+		return;
+	g_introNis.pending = false;
+	if (g_raceRun.on && g_raceRun.race.stage == RACE_STAGE_PRE &&
+			!(cfg && introNisStart(cfg, &g_raceRun, shared, top, bottom)))
+		race_set_stage(&g_raceRun.race, RACE_STAGE_COUNTDOWN);
 }
 
 // One frame of the race-start scene: its time, the cars on their tracks until the
@@ -51326,7 +51420,7 @@ static void sweepApply(const Config* cfg, int step) {
 	// shows it took. Only on a change: the window's settle frames absorb the switch
 	// and the probe's ~30 ms.
 	static bool l2Off = false;
-	const bool wantOff = (s->skip & SW_NOL2) != 0;
+	const bool wantOff = !NFS_O3DS && (s->skip & SW_NOL2) != 0;
 	if (wantOff != l2Off) {
 		const Result r = cpuConfigure(N3DS_CPU_CLOCK | (wantOff ? 0u : N3DS_CPU_L2));
 		char b[128];
@@ -55500,7 +55594,8 @@ int main(int argc, char* argv[])
 	// 2D. A frame of paged city sections, drawn once per eye in stereo, writes
 	// far more, and overrunning the buffer hangs the GPU: the app freezes on the
 	// last frame shown. stereo_right_fits() keeps a frame inside this size.
-	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8);
+	// The Old 3DS edition draws less and never in stereo.
+	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * (NFS_O3DS ? 4 : 8));
 	// citro3d's GX queue holds 32 entries a frame and libctru breaks on one more.
 	// Every frame split, clear, copy and transfer takes one, and a world frame
 	// with all the display effects on needs more than that. The queue is idle
@@ -55716,7 +55811,9 @@ int main(int argc, char* argv[])
 			if (dt > 0.25f) dt = 0.25f;   // a long SD stall must not fast-forward fades
 			frameDt = dt;
 			g_frameDt = dt;
+			gpuwatch_stage("voices");
 			audioUpdate();
+			gpuwatch_stage("sound graphs");
 			// The AEMS sound graphs' 20 ms ticks: the car's sounds start, ramp and
 			// wind down here, whatever screen is up.
 			aemsUpdate(dt);
@@ -55726,7 +55823,9 @@ int main(int argc, char* argv[])
 				int32_t held[64];
 				aemsVoiceReap(held, aemsPlayerHandles(held, 64));
 			}
+			gpuwatch_stage("music");
 			eatraxUpdate(dt);
+			gpuwatch_stage("frame start");
 			headerTick(dt);
 			// The frontend car's underglow pulses on its own clock, as the
 			// world's does.
@@ -55769,6 +55868,7 @@ int main(int argc, char* argv[])
 		// C3D_SyncTextureCopy() waits for the GPU and the copy. Inside a frame it
 		// only queues the copy for C3D_FrameEnd(), and a sort's hundreds would
 		// fill the GX queue.
+		gpuwatch_stage("VRAM moves");
 		if (bootState == BOOT_WORLD && g_world)
 			world_vram_tick(g_world);
 		gpuwatch_stage("C3D_FrameBegin (the last frame's GPU)");
@@ -56647,8 +56747,10 @@ int main(int argc, char* argv[])
 			// A kept cover that would not load goes back without a sound.
 			magViewInput(&menu, &kDown, true);
 
-			// PC's Help (feHelpShow()): ZL, or a tap on the help bar's slot.
-			if (!g_feDialog.up && haveConfig && menu.loaded && (kDown & KEY_ZL)) {
+			// PC's Help (feHelpShow()): ZL, or SELECT on an Old 3DS, or a tap on the
+			// help bar's slot.
+			if (!g_feDialog.up && haveConfig && menu.loaded &&
+					((kDown & KEY_ZL) || edition_select_tapped())) {
 				if (feHelpShow(&cfg, &dlgMenu, menu.screenName))
 					kDown = 0;
 				else
@@ -57453,6 +57555,9 @@ int main(int argc, char* argv[])
 				if (entered) {
 					qrRaceBegin(&cfg);
 					mapRaceBegin(&cfg);
+					// Its intro scene too, so the street is not seen before it.
+					if (haveLoadUi)
+						introNisBegin(&cfg, &loadUi, targetTop, targetBottom);
 				}
 				g_mapEventPending = false;
 				loadTimeEnd("race field + done, first world frame next");
@@ -58768,11 +58873,8 @@ int main(int argc, char* argv[])
 								race_set_stage(&g_raceRun.race, RACE_STAGE_COUNTDOWN);
 							}
 						}
-					} else if (!leaveTo && g_introNis.pending) {
-						g_introNis.pending = false;
-						if (g_raceRun.on && g_raceRun.race.stage == RACE_STAGE_PRE &&
-								!(haveConfig && introNisStart(&cfg, &g_raceRun, targetTop, targetBottom)))
-							race_set_stage(&g_raceRun.race, RACE_STAGE_COUNTDOWN);
+					} else if (!leaveTo && !switchLoad.up) {
+						introNisBegin(haveConfig ? &cfg : NULL, NULL, targetTop, targetBottom);
 					}
 				}
 			}
@@ -58791,6 +58893,9 @@ int main(int argc, char* argv[])
 				dlog("movie: no world switch ran for the list -- dropped");
 				igMovieReset(IGM_NONE);
 			}
+			// The new race's intro scene, before the loading screen goes.
+			if (switchLoad.up && !leaveTo)
+				introNisBegin(haveConfig ? &cfg : NULL, &switchLoad.ui, targetTop, targetBottom);
 			// Loading.fng is about to go, so stop the pump drawing it, after
 			// logging its frame count.
 			if (switchLoad.up)
@@ -59157,10 +59262,10 @@ int main(int argc, char* argv[])
 					lastStereo = (int)stereoOn;
 				}
 			}
-			int playerLod = 0;
-			int fieldLod[OPPONENT_MAX];
+			// Kept from frame to frame: a car's next level depends on its last.
+			static int playerLod, fieldLod[OPPONENT_MAX];
 			bool drawPlayerCar = false;
-			int trafficLod[TRAFFIC_MAX];
+			static int trafficLod[TRAFFIC_MAX], trafficWas[TRAFFIC_MAX];
 			bool gpsArrow = false;
 			C3D_Mtx gpsModel;
 			if (!(g_sweepSkip & SW_TINT))
@@ -59183,7 +59288,8 @@ int main(int argc, char* argv[])
 			// The texture filtering option, on resident textures too when it
 			// changes.
 			world_set_tex_filter(g_world, g_display.b.texFilter != 0);
-			g_cpuSplitFrame = (g_profFrameNo % CPU_SPLIT_EVERY) == 0;
+			g_cpuSplitFrame = (g_profFrameNo % CPU_SPLIT_EVERY) == 0 &&
+				(!NFS_O3DS || dbglog_on());
 			for (int eye = 0; eye < eyes; eye++) {
 				// Set when the bleach grade has drawn the haze and the tint itself.
 				bool bleached = false;
@@ -59271,7 +59377,7 @@ int main(int argc, char* argv[])
 							for (int k = 0; k < g_raceRun.field.count && k < OPPONENT_MAX; k++) {
 								const Opponent* o = &g_raceRun.field.car[k];
 								if (!fieldCarOn(o)) continue;
-								if (world_car_lod(g_world, o->sim.origin, 0) < 0) continue;
+								if (world_car_lod(g_world, o->sim.origin, 0, -1) < 0) continue;
 								if (opponent_blinking(o) && (blinkFrame & 1u)) continue;
 								const bool braking =
 									g_raceRun.fieldBrakeSec[k] <= BRAKELIGHT_AI_HOLD;
@@ -59286,7 +59392,7 @@ int main(int argc, char* argv[])
 							for (int k = 0; k < g_traffic.count; k++) {
 								if (!traffic_drawn(&g_traffic, k)) continue;
 								const TrafficCar* tc = &g_traffic.car[k];
-								if (world_car_lod(g_world, tc->sim.origin, 0) < 0) continue;
+								if (world_car_lod(g_world, tc->sim.origin, 0, -1) < 0) continue;
 								carlights_draw(traffic_lights(&g_traffic, k), &wvp, &g_neonView,
 									(const float (*)[3])tc->sim.rot, tc->sim.origin,
 									CARLIGHTS_HEAD_ON | carFlareFlags() | CARLIGHTS_REFLECTION |
@@ -59424,7 +59530,7 @@ int main(int argc, char* argv[])
 				if (eye == 0) {
 					g_carAirLod = 0;
 					playerLod = g_simReady
-						? carAirLod(world_car_lod(g_world, g_sim.origin, carMinLod()), g_car, &g_sim) : 0;
+						? carAirLod(world_car_lod(g_world, g_sim.origin, carMinLod(), playerLod), g_car, &g_sim) : 0;
 					if ((g_sweepSkip & SW_CARLODB) && playerLod == 0)
 						playerLod = 1;
 					for (int i = 0; i < 5; i++)
@@ -59432,7 +59538,7 @@ int main(int argc, char* argv[])
 					for (int k = 0; k < g_raceRun.field.count && k < OPPONENT_MAX; k++) {
 						const Opponent* o = &g_raceRun.field.car[k];
 						fieldLod[k] = fieldCarOn(o)
-							? carAirLod(world_car_lod(g_world, o->sim.origin, carMinLod()), o->model, &o->sim)
+							? carAirLod(world_car_lod(g_world, o->sim.origin, carMinLod(), fieldLod[k]), o->model, &o->sim)
 							: -1;
 						if (fieldLive() && fieldCarOn(o))
 							g_carLodCount[fieldLod[k] + 1]++;
@@ -59488,6 +59594,7 @@ int main(int argc, char* argv[])
 							continue;
 						if (fieldLod[k] < 0) continue;
 						if (opponent_blinking(o) && (blinkFrame & 1u)) continue;
+						if (eyes == 1 && !ballInView(o->sim.origin, CAR_SHADOW_VIEW_R)) continue;
 						const CarSimWorld* ow = o->world.groundProbe ? &o->world : &g_simWorld;
 						if (hullOn)
 							carshadow_draw_hull(&g_shadowRampTex, &g_shadowRampSub, &wvp, ow,
@@ -59575,6 +59682,7 @@ int main(int argc, char* argv[])
 						const Opponent* o = &g_raceRun.field.car[k];
 						if (!fieldCarOn(o) || fieldLod[k] < 0) continue;
 						if (opponent_blinking(o) && (blinkFrame & 1u)) continue;
+						if (eyes == 1 && !ballInView(o->sim.origin, CAR_VIEW_R)) continue;
 						model3d_set_car_lod(fieldLod[k]);
 						setCarWheels(&o->sim, o->camber, false, 0);
 						g_litCar = k + 1;
@@ -59589,21 +59697,27 @@ int main(int argc, char* argv[])
 				// PORT: over the blob shadow at 1, where retail draws none (its grid
 				// needs a texture traffic cars don't have).
 				if (eye == 0) {
-					for (int k = 0; k < TRAFFIC_MAX; k++)
+					for (int k = 0; k < TRAFFIC_MAX; k++) {
+						trafficWas[k] = trafficLod[k];
 						trafficLod[k] = -1;
+					}
 				}
 				if (drawTraffic) {
 					for (int k = 0; k < g_traffic.count; k++) {
 						if (!traffic_drawn(&g_traffic, k)) continue;
 						const TrafficCar* tc = &g_traffic.car[k];
 						if (eye == 0) {
-							trafficLod[k] = carAirLod(world_traffic_lod(g_world, tc->sim.origin, carMinLod()),
+							trafficLod[k] = carAirLod(world_traffic_lod(g_world, tc->sim.origin, carMinLod(), trafficWas[k]),
 								traffic_model(&g_traffic, k), &tc->sim);
 							if (trafficLod[k] >= 0)
 								g_carLodCount[trafficLod[k] + 1]++;
 						}
 						const int lod = trafficLod[k];
 						if (lod < 0) continue;
+						// Nothing of a car off to the side shows. The slider's second eye sees
+						// a little further round, so with it every car is drawn.
+						if (eyes == 1 && !ballInView(tc->sim.origin, CAR_SHADOW_VIEW_R))
+							continue;
 						if (hullOn) {
 							carshadow_draw_hull(&g_shadowRampTex, &g_shadowRampSub, &wvp,
 								&g_simWorld, &tc->sim, lod,
@@ -59623,6 +59737,8 @@ int main(int argc, char* argv[])
 							model3d_draw_baked(g_shadow, &shMvp, WORLD_AMBIENT, WORLD_GAIN,
 								WORLD_INV_GAMMA, MODEL3D_PASS_DECAL);
 						}
+						if (eyes == 1 && !ballInView(tc->sim.origin, CAR_VIEW_R))
+							continue;
 						Model3D* m = traffic_model(&g_traffic, k);
 						model3d_set_textures(m, traffic_textures(&g_traffic, k));
 						model3d_set_car_lod(lod);
@@ -59718,6 +59834,8 @@ int main(int argc, char* argv[])
 				// The light flares and the headlights' light on the road
 				// (carlights.h). A car that isn't drawn has no flares either. Every
 				// car's headlights are always on.
+				if (NFS_O3DS)
+					carlights_batch(&wvp);
 				if (g_car && g_simReady && drawPlayerCar && !(g_sweepAlt & SA_NOPLFLARE))
 					carlights_draw(&g_carLights, &wvp, &g_neonView,
 						(const float (*)[3])g_sim.rot, g_sim.origin,
@@ -59749,6 +59867,8 @@ int main(int argc, char* argv[])
 						(traffic_brake(&g_traffic, k) > BRAKELIGHT_INPUT ? CARLIGHTS_BRAKING : 0),
 						NULL);
 				}
+				if (NFS_O3DS)
+					carlights_batch(NULL);
 				// The street lamps' flares and the props', which the player's
 				// headlights light.
 				if (flareVisN) {
@@ -60160,11 +60280,11 @@ int main(int argc, char* argv[])
 				float gx, gy;
 				if (canEngage && shopSlot >= 0 && engageDirOfSlot(shopSlot) == ENGAGE_DIR_BUTTON) {
 					engage_key_anchor(0, &gx, &gy);
-					drawPadGlyphRaw(padGlyphOfSlot(shopSlot), gx, gy, 10.0f, 0.5f);
+					drawPadGlyphOfSlot(shopSlot, gx, gy, 10.0f, 0.5f);
 				}
 				if (smsWaiting && smsSlot >= 0 && engageDirOfSlot(smsSlot) == ENGAGE_DIR_BUTTON) {
 					engage_key_anchor(1, &gx, &gy);
-					drawPadGlyphRaw(padGlyphOfSlot(smsSlot), gx, gy, 10.0f, 0.5f);
+					drawPadGlyphOfSlot(smsSlot, gx, gy, 10.0f, 0.5f);
 				}
 				profEnd(PROF_HUD);
 			}

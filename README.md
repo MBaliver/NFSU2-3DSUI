@@ -1,7 +1,8 @@
-# Need for Speed: Underground 2 for the New 3DS
+# Need for Speed: Underground 2 for the Nintendo 3DS
 
 An unofficial homebrew port of the PC version of **Need for Speed:
-Underground 2** to the New Nintendo 3DS. It is the PC game itself, not a
+Underground 2** to the Nintendo 3DS, with one edition for the New 3DS and
+one for the Old 3DS and 2DS. It is the PC game itself, not a
 remake: its code was reverse-engineered from the PC's `SPEED2.EXE` and
 reimplemented in C, with the GameCube release as the reference where a
 console does things its own way (the pad, the controls screen, the
@@ -15,13 +16,14 @@ outrun); Quick Race; the car customization, the dyno and the tuning; the
 movies and scenes; EA TRAX; the saves; and the PC's cheat codes. The top
 screen shows the race and the menus' car, and the bottom touch screen the
 minimap, the bank, the standings and the menus' navigation. On top of that,
-Local Wireless races up to six New 3DS consoles against each other.
+Local Wireless races up to six consoles against each other.
 
 ## What you need
 
-- A **New 3DS, New 3DS XL or New 2DS XL** with custom firmware (Luma3DS)
-  and FBI. An Old 3DS or 2DS can't run it: it has too little memory and too
-  little speed.
+- A 3DS or 2DS of any model with custom firmware (Luma3DS) and FBI. The
+  **New 3DS, New 3DS XL and New 2DS XL** take `NFSU2-3DS.cia`; the **Old
+  3DS, Old 3DS XL and 2DS** take `NFSU2-O3DS.cia`
+  ([the Old 3DS edition](#the-old-3ds-edition)).
 - The 3DS's **DSP firmware** dumped to `sdmc:/3ds/dspfirm.cdc` or `sdmc:/dspfirm.cdc`
   (the CIA and the `.3dsx` check both). The game won't start without it. From the Rosalina menu (L + D-Pad Down + SELECT): Miscellaneous
   options > Dump DSP firmware.
@@ -30,7 +32,8 @@ Local Wireless races up to six New 3DS consoles against each other.
   version, patched to v1.2**; other versions (EU, other patch levels) are
   not guaranteed to work. The Peugeot 106 and the Corsa are optional (see
   [The regional cars](#the-regional-cars)).
-- About **2.6 GB** free on the SD card.
+- About **2.6 GB** free on the SD card for the New 3DS, or **3.2 GB** for the
+  Old 3DS, whose movies are larger.
 - A Windows PC for the **NFSU2-3DS Tools** apps (nothing to install). Or
   any computer with Python 3, for the same tools as scripts (see
   [Without the apps](#without-the-apps)).
@@ -41,11 +44,13 @@ Local Wireless races up to six New 3DS consoles against each other.
    [`PC Apps/NFSU2-3DS Tools`](PC%20Apps/NFSU2-3DS%20Tools). Pick your
    NFSU2 PC install, and as the game data folder a folder named `nfsu2` at
    the root of the SD card (with the card in your computer as `E:`,
-   `E:\nfsu2`). Press **Set up / update**. The first run takes a long
+   `E:\nfsu2`). Under **Make movies for**, pick your console (or Both, if
+   the card is for both). Press **Set up / update**. The first run takes a long
    while; running it again later redoes only what is missing or out of
    date.
-2. Install `NFSU2-3DS.cia`, from this repository's Releases page or built
-   as below, with FBI, and start it from the HOME Menu.
+2. Install `NFSU2-3DS.cia` (New 3DS) or `NFSU2-O3DS.cia` (Old 3DS, 2DS),
+   from this repository's Releases page or built as below, with FBI, and
+   start it from the HOME Menu.
 
 On the first start the game writes `sdmc:/nfsu2_config.txt`, which points
 it at `/nfsu2`. The `.3dsx` runs from the Homebrew Launcher as well, with
@@ -62,6 +67,19 @@ file (or a `nfsu2_config.txt.txt`: Windows hides known extensions, so
 typing the name in Explorer adds a second `.txt`), a `GameDir` that isn't a
 folder on the SD card, and no DSP firmware. Press HOME, fix the SD card and
 start the game again.
+
+### The Old 3DS edition
+
+`NFSU2-O3DS.cia` is a second build for the Old 3DS, Old 3DS XL and 2DS, from the same
+source and with the same game data folder. It draws less scenery in the distance, has
+less traffic and uses smaller car textures and simpler effects, to fit the console's
+memory and speed. It plays its own copies of the movies (`video/*.etm`), which Data Setup
+makes when **Old 3DS / 2DS** or **Both** is picked; without them the movies still play, but
+slowly. If your data folder was made for the New 3DS, run Data Setup again for them. The
+console has no ZL or ZR: Help is on SELECT, and an action set to ZL or ZR is SELECT + D-Pad
+Down or SELECT + D-Pad Up. Both editions can meet in a Local Wireless race.
+It has been tested on a real Old 3DS. [docs/old3ds-edition.md](docs/old3ds-edition.md) has
+the details.
 
 ### The CIA stays on a black screen, but the .3dsx works
 
@@ -120,6 +138,9 @@ nfsu2-3ds setup --pc "<PC game folder>" --gamedir E:\nfsu2
 nfsu2-3ds setup --pc "<PC game folder>" --gamedir E:\nfsu2 --list
 ```
 
+`--console n3ds` or `--console o3ds` makes the movies of the New 3DS or the
+Old 3DS alone; without it, both are made.
+
 `--list` shows what is out of date without doing it, and `nfsu2-3ds setup
 --help` lists every option.
 
@@ -127,8 +148,8 @@ nfsu2-3ds setup --pc "<PC game folder>" --gamedir E:\nfsu2 --list
 
 The apps are built from the Python in `tools/` (`python tools/build_apps.py`
 rebuilds them). On any system, the same runs from Python 3 with numpy,
-Pillow, lz4, pefile, unicorn and capstone installed, and ffmpeg (with
-libx264), vgmstream-cli and dspenc on the PATH, and devkitPro's `tex3ds`
+lz4, pefile, unicorn and capstone installed, and ffmpeg (with
+libx264), vgmstream-cli, dspenc and etmenc on the PATH, and devkitPro's `tex3ds`
 (the tracks' textures; the Windows apps carry their own in `bin/tex3ds`):
 
 ```
@@ -165,7 +186,7 @@ or, with a window, `tools/nfsu2_setup.pyw`.
 | D-Pad Right | SMS messages |
 | START | pause |
 
-On the New 3DS, the C-Stick looks around the car in the chase cameras (all
+The New 3DS's C-Stick looks around the car in the chase cameras (all
 the way round, and up to nearly overhead); the view settles back behind the
 car two seconds after you let go once you're moving. With hydraulics on the
 C-Stick, the stick works them instead while they are active.
@@ -192,7 +213,7 @@ the whole course on the right.
 
 ## Local Wireless
 
-**LAN** on the main menu races two to six New 3DS consoles, in every race
+**LAN** on the main menu races two to six consoles, in every race
 type. Each console needs the game and its own game data folder, made from
 the same version of the tools. One console hosts and picks the race; the
 others join it.
@@ -223,7 +244,7 @@ language at boot.
 | `Language=FR` | the game's language: `EN`, `FR`, `DE`, `IT`, `ES`, `NL`, `SV` or `DA`, if its `LANGUAGES/<name>.bin` is in the game data folder (the apps copy every one your PC game has); English otherwise. With more than one on the card, a picker shows at boot and goes on by itself after 7 seconds; `Language=ASK`, or holding SELECT as the game starts, makes it wait for a choice |
 | `Region=US` | which region's version of the game to be: its cars, badges and cheat codes (see [Regions](#regions)) |
 | `Mods=CarPack,HudSkin` | which mods in `mods/` load, and in what order (`Mods=off` turns them all off); without the line, all of them load |
-| `HwVideo=0` | plays the movies on the CPU instead of the New 3DS's video hardware |
+| `HwVideo=0` | plays the original `.vp6` movies on the CPU instead of the edition's own copies |
 | `DebugLogging=1` | writes a debug log, `sdmc:/nfsu2_debug.txt`, as the game runs; off without the line |
 
 ### Regions
@@ -285,7 +306,9 @@ powershell -ExecutionPolicy Bypass -File tools/build_cia.ps1
 ```
 
 It works around spaces in the path and produces
-`3DS Files/NFSU2-3DS.3dsx` and `.cia`. With Python on the PATH it first
+`3DS Files/NFSU2-3DS.3dsx` and `.cia` for the New 3DS, and `NFSU2-O3DS.3dsx`
+and `.cia` for the Old 3DS. `-Model n3ds` or `-Model o3ds` builds one edition
+alone. With Python on the PATH it first
 checks the shaders and remakes the HOME Menu banner; without it, the
 committed banner is used.
 
@@ -295,7 +318,7 @@ committed banner is used.
 - `tools/` -- the Python data and reverse-engineering tools, the Ghidra
   scripts, and the vendored `makerom` and `bannertool` (`tools/3ds-bin`).
 - `PC Apps/NFSU2-3DS Tools/` -- the built Data Setup and Mod Packer, with
-  their source and the programs they carry (ffmpeg, vgmstream, dspenc),
+  their source and the programs they carry (ffmpeg, vgmstream, dspenc, etmenc),
   each with its licence.
 - `docs/` -- write-ups of the game's file formats and retail behaviour.
 
