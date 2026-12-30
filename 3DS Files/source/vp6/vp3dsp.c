@@ -31,6 +31,151 @@
 #include "rnd_avg.h"
 #include "vp3dsp.h"
 
+#if defined(__ARM_FEATURE_DSP) && defined(__ARM_FEATURE_SAT)
+/* The ARM11's version of the transform, with the same results as the C one below.
+ * a constant times a coefficient, shifted down 16, is one smulwb or smlawb. */
+#define MULW(k, c) ({ int r_; __asm__("smulwb %0, %1, %2" : "=r"(r_) : "r"(k), "r"(c)); r_; })
+#define MLAW(a, k, c) ({ int r_; __asm__("smlawb %0, %1, %2, %3" : "=r"(r_) : "r"(k), "r"(c), "r"(a)); r_; })
+/* x * 46341 >> 16 (cos 45), as x + (x * (46341 - 65536) >> 16) */
+#define MC4(x, k4) MLAW(x, x, k4)
+#define PIX(x) ({ unsigned r_; __asm__("usat %0, #8, %1, asr #4" : "=r"(r_) : "r"(x)); r_; })
+#define PIXADD(d, x) ({ unsigned r_; __asm__("usat %0, #8, %1" : "=r"(r_) : "r"((d) + ((x) >> 4))); r_; })
+
+/* n: how many of each row's coefficients can be set (4, from the first ten in zigzag
+ * order, or 8). put: writes the block instead of adding it. */
+static av_always_inline void idct_arm(uint8_t *dst, ptrdiff_t stride, int16_t *block, int n, int put)
+{
+    const int k1 = 64277, k2 = 60547, k3 = 54491, k4 = 46341 - 65536, k5 = 36410, k6 = 25080, k7 = 12785;
+    int16_t *ip = block;
+    int i;
+
+    for (i = 0; i < n; i++, ip++) {
+        const int c1 = ip[8], c2 = ip[16], c3 = ip[24];
+        const int c4 = n == 8 ? ip[32] : 0, c5 = n == 8 ? ip[40] : 0;
+        const int c6 = n == 8 ? ip[48] : 0, c7 = n == 8 ? ip[56] : 0;
+        int A, B, C, D, E, F, G, H, t;
+
+        if (!(c1 | c2 | c3 | c4 | c5 | c6 | c7)) {
+            if (ip[0]) {
+                E = MC4(ip[0], k4);
+                ip[0] = ip[8] = ip[16] = ip[24] = ip[32] = ip[40] = ip[48] = ip[56] = E;
+            }
+            continue;
+        }
+        A = MULW(k1, c1);
+        B = MULW(k7, c1);
+        C = MULW(k3, c3);
+        D = -MULW(k5, c3);
+        G = MULW(k2, c2);
+        H = MULW(k6, c2);
+        if (n == 8) {
+            A = MLAW(A, k7, c7);
+            B -= MULW(k1, c7);
+            C = MLAW(C, k5, c5);
+            D = MLAW(D, k3, c5);
+            G = MLAW(G, k6, c6);
+            H -= MULW(k2, c6);
+        }
+        t = A - C; C += A; A = MC4(t, k4);
+        t = B - D; D += B; B = MC4(t, k4);
+        t = ip[0] + c4; E = MC4(t, k4);
+        t = ip[0] - c4; F = MC4(t, k4);
+
+        t = E + G; E -= G;
+        ip[0]  = t + C;
+        ip[56] = t - C;
+        ip[24] = E + D;
+        ip[32] = E - D;
+        t = F + A; F -= A;
+        A = B + H; B -= H;
+        ip[8]  = t + A;
+        ip[16] = t - A;
+        ip[40] = F + B;
+        ip[48] = F - B;
+    }
+
+    ip = block;
+    for (i = 0; i < 8; i++, ip += 8, dst++) {
+        const int c1 = ip[1], c2 = ip[2], c3 = ip[3];
+        const int c4 = n == 8 ? ip[4] : 0, c5 = n == 8 ? ip[5] : 0;
+        const int c6 = n == 8 ? ip[6] : 0, c7 = n == 8 ? ip[7] : 0;
+        int A, B, C, D, E, F, G, H, t;
+        uint8_t *d = dst;
+
+        if (!(c1 | c2 | c3 | c4 | c5 | c6 | c7)) {
+            const int v = MC4(ip[0], k4) + 8;
+            if (put) {
+                t = PIX(v + 128 * 16);
+                d[0] = t; d += stride; d[0] = t; d += stride; d[0] = t; d += stride; d[0] = t; d += stride;
+                d[0] = t; d += stride; d[0] = t; d += stride; d[0] = t; d += stride; d[0] = t;
+            } else if (v >> 4) {
+                for (t = 0; t < 8; t++, d += stride)
+                    d[0] = PIXADD(d[0], v);
+            }
+            continue;
+        }
+        A = MULW(k1, c1);
+        B = MULW(k7, c1);
+        C = MULW(k3, c3);
+        D = -MULW(k5, c3);
+        G = MULW(k2, c2);
+        H = MULW(k6, c2);
+        if (n == 8) {
+            A = MLAW(A, k7, c7);
+            B -= MULW(k1, c7);
+            C = MLAW(C, k5, c5);
+            D = MLAW(D, k3, c5);
+            G = MLAW(G, k6, c6);
+            H -= MULW(k2, c6);
+        }
+        t = A - C; C += A; A = MC4(t, k4);
+        t = B - D; D += B; B = MC4(t, k4);
+        t = ip[0] + c4; E = MC4(t, k4) + (put ? 8 + 128 * 16 : 8);
+        t = ip[0] - c4; F = MC4(t, k4) + (put ? 8 + 128 * 16 : 8);
+
+        t = E + G; G = E - G;               /* t, G: the even part of rows 0 7, 3 4 */
+        E = F + A; F -= A;                  /* E, F: of rows 1 2, 5 6 */
+        A = B + H; B -= H;
+#define OUT(x) do { d[0] = put ? PIX(x) : PIXADD(d[0], x); d += stride; } while (0)
+        OUT(t + C);
+        OUT(E + A);
+        OUT(E - A);
+        OUT(G + D);
+        OUT(G - D);
+        OUT(F + B);
+        OUT(F - B);
+        OUT(t - C);
+#undef OUT
+    }
+    memset(block, 0, 64 * sizeof(*block));
+}
+
+void ff_vp3dsp_idct10_put(uint8_t *dest, ptrdiff_t stride, int16_t *block) { idct_arm(dest, stride, block, 4, 1); }
+void ff_vp3dsp_idct10_add(uint8_t *dest, ptrdiff_t stride, int16_t *block) { idct_arm(dest, stride, block, 4, 0); }
+static void vp3_idct_put_c(uint8_t *dest, ptrdiff_t stride, int16_t *block) { idct_arm(dest, stride, block, 8, 1); }
+static void vp3_idct_add_c(uint8_t *dest, ptrdiff_t stride, int16_t *block) { idct_arm(dest, stride, block, 8, 0); }
+
+/* One value added to the whole block, four pixels at a time. */
+static void vp3_idct_dc_add_c(uint8_t *dest, ptrdiff_t stride, int16_t *block)
+{
+    const int dc = (block[0] + 15) >> 5;
+    uint32_t v = (uint32_t)(dc < 0 ? FFMIN(-dc, 255) : FFMIN(dc, 255)) * 0x01010101u;
+    int i;
+
+    block[0] = 0;
+    if (!dc)
+        return;
+    for (i = 0; i < 8; i++, dest += stride) {
+        uint32_t a = ((uint32_t *)dest)[0], b = ((uint32_t *)dest)[1];
+        if (dc > 0)
+            __asm__("uqadd8 %0, %0, %2\n\tuqadd8 %1, %1, %2" : "+r"(a), "+r"(b) : "r"(v));
+        else
+            __asm__("uqsub8 %0, %0, %2\n\tuqsub8 %1, %1, %2" : "+r"(a), "+r"(b) : "r"(v));
+        ((uint32_t *)dest)[0] = a;
+        ((uint32_t *)dest)[1] = b;
+    }
+}
+#else
 #define IdctAdjustBeforeShift 8
 #define xC1S7 64277
 #define xC2S6 60547
@@ -377,6 +522,7 @@ static void vp3_idct_dc_add_c(uint8_t *dest /* align 8 */, ptrdiff_t stride,
     }
     block[0] = 0;
 }
+#endif
 
 static av_always_inline void vp3_v_loop_filter_c(uint8_t *first_pixel, ptrdiff_t stride,
                                                  int *bounding_values, int count)

@@ -34,7 +34,8 @@
 // scaled by dt * 60 so the rain falls as fast at the 3DS's rate. The lens drops
 // (OnScreenRain, "Rain Splatter" on PC) are PC's too: the GameCube keeps their state but
 // never draws them. Split screen is not ported, so its reduced intensity never applies.
-// never draws them.
+// The streaks are at least one pixel wide and those outside the headlights brighter than
+// retail's, which break into specks on the 240-line screen.
 #pragma once
 
 #include <3ds.h>

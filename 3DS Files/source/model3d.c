@@ -5,6 +5,7 @@
 // animation, loading, the physics grid and its ground / wall scans, the cull
 // cells and per-instance LOD, then the draw paths (baked rooms and world, the
 // headlight beam and road reflection, the lit cars).
+#include "edition.h"
 #include "model3d.h"
 
 #include <stdio.h>
@@ -413,6 +414,16 @@ struct Model3D {
 	u8*       instState;
 	u32       instFrame;  // the s_lodFrame instState was worked out for
 	u8        instAny;    // every instState of this frame OR'd together
+#if NFS_O3DS
+	// Which batches the instances in view belong to, so a draw goes over those alone.
+	// instBatch[instBatchAt[i] .. instBatchAt[i + 1]) are instance i's. A bit of
+	// batchLive is set for a batch to draw, and of batchAlways for one with no runs.
+	u32*      instBatchAt;
+	u16*      instBatch;
+	u8*       batchLive;
+	u8*       batchAlways;
+	int       batchLiveN;   // the batch count they were made for
+#endif
 	// The same for the env view being drawn (model3d_set_env_view), kept
 	// apart so a face cannot leave the player view a state it did not pick.
 	// NULL when no instance is in a reflection.
@@ -979,6 +990,17 @@ static Model3D* buildModel(const u8* raw, long fileSize, const Model3DPlan* p,
 				continue;
 			GPU_TEXCOLOR gfmt = rgba8 || skin ? GPU_RGBA8
 			                  : (fmt == TEXFMT_RGB565) ? GPU_RGB565 : GPU_RGBA4;
+			// The Old 3DS edition leaves the top level of a big texture, and of every
+			// car skin, in the file: model3d_set_skin() halves the skin to fit.
+			if (NFS_O3DS && (skin || (mlvl && (w >= 256 || h >= 256))) && w >= 16 && h >= 16) {
+				dOff += lvl0;
+				bytes -= lvl0;
+				lvl0 >>= 2;
+				w >>= 1;
+				h >>= 1;
+				if (mlvl)
+					mlvl--;
+			}
 			// The same pixels already up for a live model are borrowed.
 			// The copy's own filter follows the setting as it is now.
 			u32 shareK[2] = { 0, 0 };
@@ -1180,6 +1202,12 @@ void model3d_free(Model3D* m) {
 	free(m->cells);
 	free(m->insts);
 	free(m->instState);
+#if NFS_O3DS
+	free(m->instBatchAt);
+	free(m->instBatch);
+	free(m->batchLive);
+	free(m->batchAlways);
+#endif
 	free(m->envState);
 	free(m->hidden);
 	free(m->reflRows);
@@ -1249,14 +1277,18 @@ static bool s_fogLutDirty = false; // the curve changed since the last upload
 // lazily, right in front of that draw, and the first world batch of the frame
 // would vanish. So a sacrificial draw goes first: two zero-area triangles, which
 // take the mode change and rasterise nothing. Azahar never shows the problem.
-// g_fogPrime: 0 off, 1 the prime, 2 the prime then a framebuffer flush.
-u32 g_fogPrime = 1;
+// g_fogPrime: 0 off, 1 the prime, 2 the prime then a framebuffer flush, 3 the GPU
+// drained before the change as well, and given a moment after it. The Old 3DS edition
+// writes its draws so close together that the prime alone does not always cover the
+// change: the road in the beam and the car's gloss can go missing for a frame.
+u32 g_fogPrime = NFS_O3DS ? 3 : 1;
 // The same prime after a change of program, which citro3d also applies at the
 // next draw: without it wet road batches (scenerf.v.pica among scene.v.pica
 // ones) flicker on hardware. 0 turns it off, for an A/B over GDB.
 u32 g_progPrime = 1;
 static bool s_fogPrimePending = false;
 static u16* s_fogPrimeIdx = NULL;
+#define PRIME_PAD 32
 u32 g_fogPrimes = 0;   // primes drawn, for GDB
 
 // The fog curve's terms, and the optional multiplier (model3d_fog_shape).
@@ -1388,6 +1420,8 @@ static void setCommonState(Model3DPass pass) {
 // own model matrix (the car, the skydome, the shadow quad, a frontend room):
 // their batch boxes are in model space.
 static float s_cullPlanes[4][4];
+static float s_cullAbs[4][3];   // the normals with their signs off
+static u8 s_cullFar[4][3];   // per plane and axis, 1 when a box's high side is the inner one
 static bool  s_cullOn = false;
 
 // Which side of BATCH_TURNTABLE the batch loop keeps while
@@ -1423,6 +1457,12 @@ void model3d_set_cull_planes(const float planes[4][4])
 		return;
 	}
 	memcpy(s_cullPlanes, planes, sizeof(s_cullPlanes));
+	for (int k = 0; k < 4; k++)
+		for (int a = 0; a < 3; a++)
+		{
+			s_cullFar[k][a] = planes[k][a] >= 0.0f;
+			s_cullAbs[k][a] = fabsf(planes[k][a]);
+		}
 	s_cullOn = true;
 	// New planes are a new frame for the instance states too, whether or not
 	// a LOD view was set with them.
@@ -1538,9 +1578,15 @@ static void fogPrimeDraw(void)
 		memset(s_fogPrimeIdx, 0, 16);
 		GSPGPU_FlushDataCache(s_fogPrimeIdx, 16);
 	}
-	C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, s_fogPrimeIdx);
-	if (g_fogPrime == 2)
+	if (g_fogPrime == 3)
 		GPUCMD_AddWrite(GPUREG_FRAMEBUFFER_FLUSH, 1);
+	C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, s_fogPrimeIdx);
+	if (g_fogPrime >= 2)
+		GPUCMD_AddWrite(GPUREG_FRAMEBUFFER_FLUSH, 1);
+	// The moment: the harmless write citro3d itself ends each draw with, repeated.
+	if (g_fogPrime == 3)
+		for (int i = 0; i < PRIME_PAD; i++)
+			GPUCMD_AddMaskedWrite(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
 	g_fogPrimes++;
 }
 
@@ -1557,6 +1603,22 @@ void model3d_post_pass_prime(void)
 	if (g_fogPrime)
 		fogPrimeDraw();
 	s_fogPrimePending = true;
+}
+
+// Without this the console now and then draws the pass with the blend of the draw
+// before it: the car lights' quads then go down solid black for a frame. The tests
+// and the blend are sent a second time after the prime.
+void model3d_draw_prime(void)
+{
+#if NFS_O3DS
+	extern void o3ds_resend_tests(void);   // o3dsdraw.c
+	if (!g_fogPrime)
+		return;
+	const bool pending = s_fogPrimePending;
+	fogPrimeDraw();
+	s_fogPrimePending = pending;
+	o3ds_resend_tests();
+#endif
 }
 
 // Every model draw call goes through here: the prime first when one is pending,
@@ -1720,26 +1782,37 @@ void model3d_draw_stats(u32* outCalls, u32* outTris)
 }
 
 // Tests a box against the four side planes: 0 outside, 1 straddling, 2 fully
-// inside. The box is a centre and a half-extent, `r` its radius along the plane
-// normal and `d` the centre's signed distance, so d + r < 0 is outside and
-// d - r < 0 a straddle. Four planes, not six: near and far are already bounded by
+// inside. The corner furthest along a plane's normal says outside, the opposite
+// one a straddle. Four planes, not six: near and far are already bounded by
 // world.c's draw radius (retail eViewPlatInterface::GetVisibleStateSB, Speed.elf
 // 0x801e9608, with the planes SetupSceneryCullInfoPlat 0x801d7280 caches).
 static int boxState(const float lo[3], const float hi[3])
 {
 	int state = 2;
+#if NFS_O3DS
+	// The same test on the box's middle and size (both doubled), with fewer multiplies.
+	const float cx = lo[0] + hi[0], cy = lo[1] + hi[1], cz = lo[2] + hi[2];
+	const float ex = hi[0] - lo[0], ey = hi[1] - lo[1], ez = hi[2] - lo[2];
 	for (int k = 0; k < 4; k++) {
 		const float* p = s_cullPlanes[k];
-		const float d =
-			p[0] * (lo[0] + hi[0]) * 0.5f + p[1] * (lo[1] + hi[1]) * 0.5f +
-			p[2] * (lo[2] + hi[2]) * 0.5f + p[3];
-		const float r =
-			fabsf(p[0]) * (hi[0] - lo[0]) * 0.5f +
-			fabsf(p[1]) * (hi[1] - lo[1]) * 0.5f +
-			fabsf(p[2]) * (hi[2] - lo[2]) * 0.5f;
-		if (d + r < 0.0f)
+		const float* a = s_cullAbs[k];
+		const float mid = p[0] * cx + p[1] * cy + p[2] * cz + p[3] * 2.0f;
+		const float ext = a[0] * ex + a[1] * ey + a[2] * ez;
+		if (mid + ext < 0.0f)
 			return 0;
-		if (d - r < 0.0f)
+		if (mid < ext)
+			state = 1;
+	}
+	return state;
+#endif
+	for (int k = 0; k < 4; k++) {
+		const float* p = s_cullPlanes[k];
+		const u8* f = s_cullFar[k];
+		const float* const box[2] = { lo, hi };
+		if (p[0] * box[f[0]][0] + p[1] * box[f[1]][1] + p[2] * box[f[2]][2] + p[3] < 0.0f)
+			return 0;
+		if (state == 2 && p[0] * box[f[0] ^ 1][0] + p[1] * box[f[1] ^ 1][1] +
+				p[2] * box[f[2] ^ 1][2] + p[3] < 0.0f)
 			state = 1;
 	}
 	return state;
@@ -1772,6 +1845,13 @@ static float s_lodH = 0.0f;
 
 #define LOD_P_MIN        16      // P at or below this is not drawn
 #define LOD_RATIO_A      9.5f    // 0x80338818
+// How far out scenery keeps its size in the pick, as a share of retail's: the Old
+// 3DS edition goes to the B models, and to nothing, at under half the distance.
+#define LOD_REACH        (NFS_O3DS ? 0.45f : 1.0f)
+// The Old 3DS edition's cut-offs are close, where a turn of the camera moves an object
+// over one and back within a few frames. What was drawn last frame keeps its level until
+// it is this much past, so it does not blink.
+#define LOD_KEEP         0.9f
 #define LOD_D2_MIN       5e-11f  // 0x80338808, below which d reads 0
 
 void model3d_set_lod_view(const float eye[3], const float fwd[3], float H)
@@ -1902,8 +1982,9 @@ void model3d_lod_stats(u32* outA, u32* outB)
 	if (outB) *outB = s_lodDrawnB;
 }
 
-// DrawAScenery's pick for one instance: INST_DRAW_A, INST_DRAW_B or 0.
-static u8 instancePick(const ModelInstance* in)
+// DrawAScenery's pick for one instance: INST_DRAW_A, INST_DRAW_B or 0. `was` is what the
+// last frame drew of it (LOD_KEEP); 0 for a pick from scratch.
+static u8 instancePick(const ModelInstance* in, u8 was)
 {
 	// A part with no scenery record behind it has no LOD to pick and is drawn
 	// whenever it is in view; it was baked into the base run. With no view
@@ -1925,12 +2006,17 @@ static u8 instancePick(const ModelInstance* in)
 	const float d2 = vx * vx + vy * vy + vz * vz;
 	const float d = d2 > LOD_D2_MIN ? sqrtf(d2) : 0.0f;
 	const float dr = d - R;
-	const int P = (int)(dr > R ? R * s_lodH / dr : s_lodH);
-	if (P <= LOD_P_MIN)
+	const float size = dr > R ? R * s_lodH * LOD_REACH / dr : s_lodH;
+	const int P = (int)size;
+	const bool kept = NFS_O3DS && (was & (INST_DRAW_A | INST_DRAW_B));
+	if (P <= LOD_P_MIN && !(kept && size > (LOD_P_MIN + 1) * LOD_KEEP))
 		return 0;
 	if (!s_lodAllowA || in->density < 0.0f)
 		return INST_DRAW_B;
 	if (in->density == 0.0f)
+		return INST_DRAW_A;
+	// Kept on the size itself: a small object's whole pixels are too coarse for LOD_KEEP.
+	if (NFS_O3DS && (was & INST_DRAW_A) && size / in->density >= LOD_RATIO_A * LOD_KEEP)
 		return INST_DRAW_A;
 	return ((float)P / in->density >= LOD_RATIO_A) ? INST_DRAW_A : INST_DRAW_B;
 }
@@ -2016,6 +2102,7 @@ static inline u8 viewAny(const Model3D* m)
 // Works out what every instance of `m` draws in the current view, once a view.
 // The model's own box stands in for TreeCull's parent node: when it is wholly
 // inside, no instance needs a box test of its own.
+static inline u8 batchNeed(const Model3D* m, int i);
 static void updateInstances(Model3D* m)
 {
 	if (s_envView) {
@@ -2133,18 +2220,46 @@ static void updateInstances(Model3D* m)
 		bbmax[k] = m->center[k] * 2.0f - m->bbmin[k];
 	const int parent = s_cullOn ? boxState(m->bbmin, bbmax) : 2;
 	u8 any = 0;
+#if NFS_O3DS
+	const bool live = m->batchLive != NULL;
+	if (live)
+		memcpy(m->batchLive, m->batchAlways, ((size_t)m->batchLiveN + 7) / 8);
+	// instancePick() draws nothing past this many radii, LOD_KEEP included.
+	const float k = 1.0f + s_lodH * LOD_REACH / ((float)(LOD_P_MIN + 1) * LOD_KEEP);
+	const float reach2 = s_lodOn && k > 2.0f ? k * k * 1.001f : 1e30f;
+#endif
 	for (u32 i = 0; i < m->numInsts; i++) {
 		const ModelInstance* in = &m->insts[i];
+#if NFS_O3DS
+		// Too far, the commonest answer, before the box test.
+		if (in->radius >= 0.0f) {
+			const float dx = in->pos[0] - s_lodEye[0], dy = in->pos[1] - s_lodEye[1],
+				dz = in->pos[2] - s_lodEye[2];
+			if (dx * dx + dy * dy + dz * dz > in->radius * in->radius * reach2) {
+				m->instState[i] = 0;
+				continue;
+			}
+		}
+#endif
 		int fs = parent;
 		if (fs == 1)
 			fs = boxState(in->lo, in->hi);
-		u8 st = fs ? instancePick(in) : 0;
+		u8 st = fs ? instancePick(in, m->instState[i]) : 0;
 		if (st && fs == 1)
 			st |= INST_STRADDLE;
 		if (m->hidden && (m->hidden[i >> 3] & (1u << (i & 7))))
 			st = 0;
 		m->instState[i] = st;
 		any |= st;
+#if NFS_O3DS
+		if (st && live) {
+			for (u32 b = m->instBatchAt[i]; b < m->instBatchAt[i + 1]; b++) {
+				const u32 at = m->instBatch[b];
+				if (batchNeed(m, (int)at) & st)
+					m->batchLive[at >> 3] |= (u8)(1u << (at & 7));
+			}
+		}
+#endif
 		if (st & INST_DRAW_A)
 			s_lodDrawnA++;
 		else if (st & INST_DRAW_B)
@@ -2225,6 +2340,60 @@ static void reflBind(const float row[4])
 	s_reflMirrors++;
 }
 
+// The Old 3DS edition works a world batch's draws out before it binds anything:
+// about a third of the batches whose box is in view turn out to have no instance
+// to draw, and then cost no texture or stage set-up.
+#define RANGE_MAX 96
+#if NFS_O3DS
+extern bool g_o3dsSameState;   // o3dsdraw.c
+#endif
+static struct { u32 first, count; } s_ranges[RANGE_MAX];
+static int s_rangeCount;
+static const ModelBatch* s_rangesOf;   // the batch they are for, NULL for none
+
+// Fills s_ranges for `b`. False: nothing of it is drawn.
+static bool collectRanges(const Model3D* m, const ModelBatch* b, u8 need, int state)
+{
+	const ModelRun* r = m->runs + b->runFirst;
+	const ModelRun* end = r + b->runCount;
+	const u8* vs = viewState(m);
+	u32 first = 0, count = 0;
+	int n = 0;
+	s_rangesOf = NULL;
+	g_walk[MODEL3D_WALK_RUNS] += b->runCount;
+	for (; r < end; r++) {
+		const u8 st = vs[r->inst];
+		if (!(st & need))
+			continue;
+		if (state != 2 && (st & INST_STRADDLE) && r->box != RUN_NO_BOX) {
+			g_walk[MODEL3D_WALK_RUNBOX]++;
+			const RunBox* bx = &m->runBoxes[r->box];
+			if (!boxState(bx->lo, bx->hi))
+				continue;
+		}
+		const u32 tris3 = (u32)r->tris * 3;
+		if (count && first + count == r->first) {
+			count += tris3;
+			continue;
+		}
+		if (count) {
+			if (n == RANGE_MAX - 1)
+				return true;   // too many: drawInstancedRuns() walks them itself
+			s_ranges[n].first = first;
+			s_ranges[n++].count = count;
+		}
+		first = r->first;
+		count = tris3;
+	}
+	if (count) {
+		s_ranges[n].first = first;
+		s_ranges[n++].count = count;
+	}
+	s_rangeCount = n;
+	s_rangesOf = n ? b : NULL;
+	return n != 0;
+}
+
 // Submits the runs of one batch whose instances want this level, each
 // unbroken stretch of kept runs as one call -- track_pack.py lays a tier's
 // instances out in Morton order so that neighbours on screen are neighbours
@@ -2233,6 +2402,16 @@ static void reflBind(const float row[4])
 static void drawInstancedRuns(const Model3D* m, const ModelBatch* b, u8 need,
 		int state)
 {
+	if (s_rangesOf == b && !s_hlCull && !s_hlSkip) {
+		submitRange(m, s_ranges[0].first, s_ranges[0].count);
+#if NFS_O3DS
+		g_o3dsSameState = true;
+		for (int i = 1; i < s_rangeCount; i++)
+			submitRange(m, s_ranges[i].first, s_ranges[i].count);
+		g_o3dsSameState = false;
+#endif
+		return;
+	}
 	const ModelRun* r = m->runs + b->runFirst;
 	const ModelRun* end = r + b->runCount;
 	const u8* vs = viewState(m);
@@ -4578,8 +4757,16 @@ static void drawBatchPass(const Model3D* m, u32 paintColor, const u32* slotPaint
 	const int last  = m->passOrder ? (blendPass ? m->numBatches : m->numOpaque)
 	                               : m->numBatches;
 
+#if NFS_O3DS
+	const u8* const live = s_solo < 0 && !s_envView && !s_reflView && m->batchLive &&
+		m->batchLiveN == m->numBatches ? m->batchLive : NULL;
+#endif
 	for (int k = first; k < last; k++) {
 		const int i = m->passOrder ? (int)m->passOrder[k] : k;
+#if NFS_O3DS
+		if (live && !(live[i >> 3] & (1u << (i & 7))))
+			continue;
+#endif
 		g_walk[MODEL3D_WALK_LOOKED]++;
 		// Which level of detail a batch belongs to is its position in the list
 		// (see Model3D::lodNearFirst): before lodNearFirst it is drawn at every
@@ -4661,6 +4848,10 @@ static void drawBatchPass(const Model3D* m, u32 paintColor, const u32* slotPaint
 		if (!b->indexCount ||
 		    b->firstIndex + b->indexCount > (u32)m->numIndices)
 			continue;
+		// A batch with no blended material is never in the blended pass.
+		if (blendPass && (!m->texMat || b->texIndex < 0 || b->texIndex >= m->numTextures ||
+				MAT_BLEND(m->texMat[b->texIndex]) == MAT_BLEND_OPAQUE))
+			continue;
 		// Before anything is bound: a batch whose box is behind the camera or
 		// off to the side costs one test and nothing else.
 		int cullState = 2;
@@ -4674,6 +4865,10 @@ static void drawBatchPass(const Model3D* m, u32 paintColor, const u32* slotPaint
 			if ((s_forceBits & DBG_FORCE_WHOLE) && cullState == 1)
 				cullState = 2;
 		}
+		s_rangesOf = NULL;
+		if (NFS_O3DS && s_solo < 0 && !s_reflView && m->runs && b->runCount &&
+		    !collectRanges(m, b, need, cullState))
+			continue;
 		s32 ti = b->texIndex;
 		if (ti >= 0 && ti >= m->numTextures)
 			ti = -1;
@@ -5010,8 +5205,9 @@ static void drawBatchPass(const Model3D* m, u32 paintColor, const u32* slotPaint
 
 		// The SH car's gloss: over a blended batch at once, before
 		// anything else blends over it, and over the opaque ones in one run
-		// once they are all down.
-		if (s_shDraw) {
+		// once they are all down. The Old 3DS edition keeps it to the painted panels
+		// of a car near the camera.
+		if (s_shDraw && !(NFS_O3DS && (blendPass || s_carLod > 1))) {
 			const GlossRec r = { b, ti >= 0 ? bind : NULL, m->lightMat[i],
 				(u8)(ti >= 0 && !blendPass && (m->hasMaterials
 					? MAT_USAGE(m->texMat[ti]) == MAT_USAGE_PUNCHTHROUGH : cutout)),
@@ -5399,7 +5595,7 @@ void model3d_draw_instance(const Model3D* m, u32 inst, const u8* mask,
 	// Its level where it is now, by the pick every instance takes.
 	ModelInstance at = m->insts[inst];
 	memcpy(at.pos, pos, sizeof(at.pos));
-	s_soloNeed = instancePick(&at);
+	s_soloNeed = instancePick(&at, 0);
 	if (!s_soloNeed)
 		return;
 	s_solo = (s32)inst;
@@ -5419,6 +5615,13 @@ static void drawBakedLod(const Model3D* m, const C3D_Mtx* mvp, float ambient,
 	if (!m || m->shading != SHADING_BAKED || !s_sceneShader.ready)
 		return;
 	const bool wasFogged = s_fogOn;
+	// A section with no instance in view costs the Old 3DS edition no set-up.
+	if (NFS_O3DS && pass == MODEL3D_PASS_WORLD && m->runs && s_solo < 0 && !s_envView &&
+	    !s_reflView) {
+		updateInstances((Model3D*)m);
+		if (!viewAny(m))
+			return;
+	}
 
 	bindProg(&s_sceneShader.program);
 	C3D_SetAttrInfo((C3D_AttrInfo*)&m->attr);
@@ -6154,6 +6357,62 @@ static bool splitRun(const Model3D* m, RunBuild* rb, u32 first, u32 tris,
 	return true;
 }
 
+#if NFS_O3DS
+// Turns the runs, which list each batch's instances, into each instance's batches
+// (Model3D::instBatch). Without the memory for it, every batch is looked at instead.
+static void buildInstBatches(Model3D* m)
+{
+	const u32 nb = (u32)m->numBatches, ni = m->numInsts;
+	if (nb > 0xFFFF || !ni)
+		return;
+	u32* at = (u32*)calloc(ni + 2, sizeof(u32));
+	u32* seen = (u32*)calloc(ni, sizeof(u32));
+	u8* live = (u8*)calloc((nb + 7) / 8, 1);
+	u8* always = (u8*)calloc((nb + 7) / 8, 1);
+	u16* list = NULL;
+	if (at && seen && live && always) {
+		// Two passes: count each instance's batches, then list them.
+		for (int pass = 0; pass < 2; pass++) {
+			memset(seen, 0, ni * sizeof(u32));
+			for (u32 b = 0; b < nb; b++) {
+				const ModelBatch* mb = &m->batches[b];
+				if (!mb->runCount)
+					always[b >> 3] |= (u8)(1u << (b & 7));
+				for (u32 r = 0; r < mb->runCount; r++) {
+					const u32 in = m->runs[mb->runFirst + r].inst;
+					if (in >= ni || seen[in] == b + 1)
+						continue;
+					seen[in] = b + 1;
+					if (pass)
+						list[at[in + 1]++] = (u16)b;
+					else
+						at[in + 2]++;
+				}
+			}
+			if (!pass) {
+				for (u32 i = 2; i <= ni + 1; i++)
+					at[i] += at[i - 1];
+				list = (u16*)malloc((at[ni + 1] + 1) * sizeof(u16));
+				if (!list)
+					break;
+			}
+		}
+	}
+	free(seen);
+	if (!list) {
+		free(at);
+		free(live);
+		free(always);
+		return;
+	}
+	m->instBatchAt = at;
+	m->instBatch = list;
+	m->batchLive = live;
+	m->batchAlways = always;
+	m->batchLiveN = (int)nb;
+}
+#endif
+
 // Parses m->instBlock into the instance, run and box tables. Returns their
 // size in bytes, or 0 if the block does not describe this model; then nothing has
 // changed but, possibly, the order of triangles inside a run.
@@ -6331,6 +6590,9 @@ static size_t buildInstanced(Model3D* m)
 	m->numRuns = rb.n;
 	m->runBoxes = rb.boxes;
 	m->numRunBoxes = rb.nb;
+#if NFS_O3DS
+	buildInstBatches(m);
+#endif
 	return (size_t)nInst * (sizeof(ModelInstance) + (envState ? 3 : 1)) +
 	       (size_t)rb.n * sizeof(ModelRun) + (size_t)rb.nb * sizeof(RunBox) +
 	       (size_t)m->numReflRows * 16;

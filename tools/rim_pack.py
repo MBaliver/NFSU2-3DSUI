@@ -199,7 +199,7 @@ def render(args):
     """Composite one part's rim or spinner from a packed file into a PNG, as a
     reference for what the runtime should draw."""
     import numpy as np
-    from PIL import Image
+    from png_write import write_png
     d = open(args.nfsr, "rb").read()
     (_m, _v, _ww, _wh, _sw, _sh, ntex, npart, o_tex, o_part,
      o_data) = struct.unpack_from("<4sIHHHHIIIII", d, 0)
@@ -227,7 +227,7 @@ def render(args):
             raise SystemExit("%s is not a colour part" % args.paint)
     a = composite(img, mask, colour).reshape(h, w)
     rgba = np.stack([(a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF, a >> 24], axis=-1)
-    Image.fromarray(rgba.astype(np.uint8), "RGBA").save(args.render)
+    write_png(args.render, w, h, rgba.astype(np.uint8).tobytes())
     print("wrote %s" % args.render)
 
 

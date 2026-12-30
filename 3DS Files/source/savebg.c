@@ -1,6 +1,7 @@
 // The save thread: one waiting snapshot of the profile, written until it succeeds. See
 // savebg.h.
 #include "savebg.h"
+#include "edition.h"
 
 #include <3ds.h>
 #include <stdio.h>
@@ -79,7 +80,9 @@ void savebg_init(void (*log)(const char*)) {
 	s32 prio = 0x30;
 	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
 	prio = prio + 1 > 0x3F ? 0x3F : prio + 1;
-	s_thread = threadCreate(saveThread, NULL, 16 * 1024, prio, -1, true);
+	if (NFS_O3DS)
+		prio -= 2;   // above the main thread, whose core it shares: a busy frame would hold it up
+	s_thread = threadCreate(saveThread, NULL, 16 * 1024, prio, EDITION_ANY_CORE, true);
 	if (!s_thread && s_log)
 		s_log("save thread: would not start -- saves stay on the main thread");
 }

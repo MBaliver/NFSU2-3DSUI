@@ -1,6 +1,7 @@
 // The retail particle system for markers, smoke, props and the purge; see afx.h.
 // Every constant and step below is SPEED2.EXE's unless a comment says
 // otherwise, and the comments name the addresses they were read from.
+#include "model3d.h"
 #include "afx.h"
 #include "shaders.h"
 
@@ -1215,6 +1216,7 @@ void afx_draw(Afx* a, const C3D_Mtx* vp, const AfxView* view) {
 			continue;
 		// The texture's alphaBlendType: 2 is additive, the rest blend.
 		const int blend = a->texBlend[run->tex] == 2;
+		const bool first = boundBlend < 0;
 		if (blend != boundBlend) {
 			if (blend)
 				C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE,
@@ -1225,6 +1227,8 @@ void afx_draw(Afx* a, const C3D_Mtx* vp, const AfxView* view) {
 			boundBlend = blend;
 		}
 		C3D_TexBind(0, &a->tex[run->tex]);
+		if (first)
+			model3d_draw_prime();
 		C3D_DrawElements(GPU_TRIANGLES, (int)run->quads * 6, C3D_UNSIGNED_SHORT,
 			a->ibuf + run->firstQuad * 6);
 	}

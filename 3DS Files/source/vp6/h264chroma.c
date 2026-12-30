@@ -39,12 +39,39 @@
     c->avg_h264_chroma_pixels_tab[1] = avg_h264_chroma_mc4_ ## depth ## _c;    \
     c->avg_h264_chroma_pixels_tab[2] = ff_avg_h264_chroma_mc2_ ## depth ## _c; \
 
+#ifdef __ARM_FEATURE_SIMD32
+/* The 8-wide put for the ARM11, with the same results: four pixels at a time, two to a
+ * register. VP6 asks for x or y, never both; anything else goes to the C one. */
+static void put_h264_chroma_mc8_arm(uint8_t *dst, const uint8_t *src, ptrdiff_t stride, int h, int x, int y)
+{
+    const uint32_t E = x ? x * 8 : y * 8, A = 64 - E, mask = 0x00FF00FF, round = 0x00200020;
+    const ptrdiff_t step = y ? stride : 1;
+    int i;
+
+    if (x && y) {
+        put_h264_chroma_mc8_8_c(dst, src, stride, h, x, y);
+        return;
+    }
+    for (; h > 0; h--, src += stride, dst += stride) {
+        for (i = 0; i < 8; i += 4) {
+            const uint32_t a = AV_RN32(src + i), b = AV_RN32(src + i + step);
+            const uint32_t lo = (a & mask) * A + (b & mask) * E + round;
+            const uint32_t hi = ((a >> 8) & mask) * A + ((b >> 8) & mask) * E + round;
+            *(uint32_t *)(dst + i) = ((lo >> 6) & mask) | (((hi >> 6) & mask) << 8);
+        }
+    }
+}
+#endif
+
 av_cold void ff_h264chroma_init(H264ChromaContext *c, int bit_depth)
 {
     if (bit_depth > 8 && bit_depth <= 16) {
         SET_CHROMA(16);
     } else {
         SET_CHROMA(8);
+#ifdef __ARM_FEATURE_SIMD32
+        c->put_h264_chroma_pixels_tab[0] = put_h264_chroma_mc8_arm;
+#endif
     }
 
 #if ARCH_AARCH64

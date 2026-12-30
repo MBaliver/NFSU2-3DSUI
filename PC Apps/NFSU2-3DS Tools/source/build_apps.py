@@ -11,7 +11,7 @@ The folder (default: <repo>/PC Apps/NFSU2-3DS Tools):
     NFSU2-3DS Mod Packer(.exe)   the Mod Packer window
     nfsu2-3ds(.exe)              the command line (`nfsu2-3ds --help`); the
                                  window apps run the packers through it too
-    bin/                         dspenc, vgmstream-cli, ffmpeg and tex3ds
+    bin/                         dspenc, etmenc, vgmstream-cli, ffmpeg and tex3ds
                                  (Windows), each with its licence
     _internal/                   Python, its libraries, and _internal/tools:
                                  the packers' own sources, run from there
@@ -53,10 +53,10 @@ DEFAULT_OUT = (os.path.join(os.path.dirname(ROOT), os.path.basename(ROOT) + " (r
                else os.path.join(ROOT, "PC Apps", "NFSU2-3DS Tools"))
 # What source/ needs beyond tool_files(), to rebuild the apps from it.
 SOURCE_EXTRA = ["build_apps.py", "make_app_icons.py", "nfsu2_mods.pyw", "nfsu2_setup.pyw",
-                os.path.join("src", "dspenc.c")]
+                os.path.join("src", "dspenc.c"), os.path.join("src", "etmenc.c")]
 NIS = os.path.join(TOOLS, "re", "nis")
 # Frozen into the exes by name: the packers that import them are not analysed.
-THIRD_PARTY = ["numpy", "PIL", "PIL.Image", "lz4", "lz4.block", "lz4.frame", "pefile", "unicorn",
+THIRD_PARTY = ["numpy", "lz4", "lz4.block", "lz4.frame", "pefile", "unicorn",
                "capstone", "tkinter", "concurrent.futures"]
 
 
@@ -78,7 +78,7 @@ def tool_files():
         # No PC copy here to plan against: every packer in the folder.
         scripts.update(f for f in os.listdir(TOOLS) if f.endswith((".py",)) and
                        re.search(r"_(pack|build)\.py$", f))
-        scripts.update(["abk3ds.py", "kit_pack.py", "fmv_mvd_pack.py"])
+        scripts.update(["abk3ds.py", "kit_pack.py", "fmv_mvd_pack.py", "fmv_etm_pack.py"])
     files = set()
     for s in scripts:
         files.update(stage.script_deps(s))
@@ -102,7 +102,7 @@ for pkg in ("unicorn", "capstone"):
     datas += d; binaries += b; hidden += h
 LOCAL = set(%r)
 a = Analysis([%r], pathex=[%r, %r], binaries=binaries, datas=datas,
-             hiddenimports=hidden + sorted(LOCAL), excludes=["matplotlib", "scipy", "pytest", "IPython"],
+             hiddenimports=hidden + sorted(LOCAL), excludes=["PIL", "matplotlib", "scipy", "pytest", "IPython"],
              noarchive=False)
 # The tools' own modules load from _internal/tools (copied there after the
 # build), never from the archive: drop them from it.
@@ -141,7 +141,7 @@ def ffmpeg_exe():
 
 
 def copy_bins(dst):
-    """bin/: dspenc, vgmstream-cli (with its DLLs), ffmpeg and tex3ds, laid out
+    """bin/: dspenc, etmenc, vgmstream-cli (with its DLLs), ffmpeg and tex3ds, laid out
     as toolbin.py looks for them beside a frozen app."""
     b = os.path.join(dst, "bin")
     os.makedirs(b, exist_ok=True)
@@ -150,6 +150,11 @@ def copy_bins(dst):
         raise SystemExit("dspenc.exe not found (tools/bin, or the app's bin/)")
     shutil.copy2(dsp, os.path.join(b, "dspenc.exe"))
     shutil.copy2(os.path.join(TOOLS, "src", "dspenc.c"), os.path.join(b, "dspenc.c"))
+    etm = toolbin.find("etmenc")
+    if not os.path.isfile(etm):
+        raise SystemExit("etmenc.exe not found (tools/bin, or the app's bin/)")
+    shutil.copy2(etm, os.path.join(b, "etmenc.exe"))
+    shutil.copy2(os.path.join(TOOLS, "src", "etmenc.c"), os.path.join(b, "etmenc.c"))
     vg = toolbin.find("vgmstream-cli")
     if not os.path.isfile(vg):
         raise SystemExit("vgmstream-cli.exe not found (tools/bin/vgmstream, or the app's bin/vgmstream)")
@@ -167,7 +172,7 @@ def copy_bins(dst):
     ver = subprocess.run([ff, "-hide_banner", "-version"], capture_output=True, text=True).stdout.splitlines()
     with open(os.path.join(fd, "SOURCE.txt"), "w", encoding="utf-8") as fh:
         fh.write("This ffmpeg.exe is an unmodified GPL build (with libx264), used by the apps to\n"
-                 "make the .wav soundtracks and the New 3DS .mvd movies.\n\n%s\n\n"
+                 "make the .wav soundtracks and the movies.\n\n%s\n\n"
                  "Source and build scripts: https://www.gyan.dev/ffmpeg/builds/ and\n"
                  "https://ffmpeg.org/download.html (its licence is LICENSE beside this file).\n"
                  % (ver[0] if ver else "ffmpeg"))
@@ -200,9 +205,10 @@ Everything the three programs in the folder above are made from: the apps
 (nfsu2_app.py, nfsu2_gui.py, stage.py), every packer they run, the build
 script and the icons. The same files are the project's tools/ folder.
 
-Run without the exes (any system with Python 3 and: pip install numpy pillow
-lz4 pefile unicorn capstone; plus ffmpeg with libx264, vgmstream-cli and
-dspenc on PATH -- build dspenc with `cc -O2 -o dspenc src/dspenc.c -lm`):
+Run without the exes (any system with Python 3 and: pip install numpy
+lz4 pefile unicorn capstone; plus ffmpeg with libx264, vgmstream-cli,
+dspenc and etmenc on PATH -- build the last two with `cc -O2 -o dspenc
+src/dspenc.c -lm` and `cc -O3 -o etmenc src/etmenc.c -lm`):
 
   python3 nfsu2_app.py setup --pc "<PC game folder>" --gamedir "<SD>/nfsu2"
   python3 nfsu2_app.py mods --mod "<mod folder>" --pc "<PC game folder>" --gamedir "<SD>/nfsu2"
@@ -243,7 +249,9 @@ reads, from your own PC copy of the game. Nothing else needs installing.
 
   NFSU2-3DS Data Setup   Makes the game data folder (nfsu2data) from the PC
                          game's folder (the one SPEED2.EXE is in). Copy the
-                         folder it makes to the 3DS's SD card. The first run
+                         folder it makes to the 3DS's SD card. Pick the console
+                         the movies are for: New 3DS, Old 3DS / 2DS, or both.
+                         The first run
                          takes a long while; later runs only redo what changed.
                          The Peugeot 106 and the Corsa (CARS/PEUGOT106 and
                          CARS/CORSA, only in the UK/EU PC release) are packed
@@ -257,11 +265,14 @@ Command line (Windows, Linux, macOS) -- the same work without a window:
 
   nfsu2-3ds setup --pc "<PC game folder>" --gamedir "<SD>/nfsu2data"
   nfsu2-3ds setup --pc "<PC game folder>" --gamedir "<SD>/nfsu2data" --list
+  nfsu2-3ds setup --pc ... --gamedir ... --console o3ds     movies for the Old 3DS
+                             only (n3ds: the New 3DS only; without it, both)
   nfsu2-3ds mods --mod "<mod folder>" --pc "<PC game folder>" --gamedir "<SD>/nfsu2data"
   nfsu2-3ds gui setup        (or: gui mods) opens a window from the command line
   nfsu2-3ds setup --help     every option
 
 bin/ holds the outside programs the packers use: dspenc (the 3DS's ADPCM),
+etmenc (the Old 3DS's movies),
 vgmstream-cli (EA audio), ffmpeg (sound and video) and tex3ds (the tracks'
 textures), each with its licence. If tex3ds is ever missing, Data Setup and
 the Mod Packer say so and offer to install devkitPro for you.

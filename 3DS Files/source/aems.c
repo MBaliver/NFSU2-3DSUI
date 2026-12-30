@@ -11,6 +11,7 @@
 // 0x802DA3AC): every live module instance, newest first, once per tick.
 
 #include "aems.h"
+#include "edition.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -144,6 +145,7 @@ typedef struct {
 	uint8_t*        hdr;
 	const uint32_t* code;
 	uint32_t        words;
+	bool            forward;  // every jump goes on to a later op, and the last op ends it
 } AemsMod;
 
 struct AemsBank {
@@ -1101,18 +1103,70 @@ static void vmRun(const AemsMod* m, uint8_t* esi)
 	}
 }
 
+// The same for a graph that is known to run forward to its end (vmForward), which every
+// PC graph is: nothing is checked on the way, and each op goes straight to the next.
+static void vmRunForward(const uint32_t* w, uint8_t* esi)
+{
+	static const void* const go[OP_COUNT] = {
+		[OP_END] = &&end, [OP_CALL] = &&call, [OP_LD] = &&ld, [OP_LDC] = &&ldc,
+		[OP_ST] = &&st, [OP_STB] = &&stb, [OP_ADD] = &&add, [OP_SUB] = &&sub,
+		[OP_IMUL] = &&imul, [OP_MOVAC] = &&movac, [OP_CMP] = &&cmp, [OP_JG] = &&jg,
+		[OP_JL] = &&jl, [OP_ESI] = &&esi,
+	};
+	const uint32_t* const code = w;
+	int32_t eax = 0, ecx = 0, a = 0, b = 0;   // a, b: what OP_CMP last compared
+#define NEXT(n) do { w += (n); goto *go[*w & 0xff]; } while (0)
+	NEXT(0);
+call:  eax = s_nodes[*w >> 8](esi); NEXT(1);
+ld:    eax = R32(esi, (int32_t)w[1]); NEXT(2);
+ldc:   ecx = R32(esi, (int32_t)w[1]); NEXT(2);
+st:    W32(esi, (int32_t)w[1], eax); NEXT(2);
+stb:   W8(esi, (int32_t)w[1], (uint8_t)w[2]); NEXT(3);
+add:   eax = (int32_t)((uint32_t)eax + (uint32_t)R32(esi, (int32_t)w[1])); NEXT(2);
+sub:   eax = (int32_t)((uint32_t)eax - (uint32_t)R32(esi, (int32_t)w[1])); NEXT(2);
+imul:  eax = (int32_t)((uint32_t)eax * (uint32_t)R32(esi, (int32_t)w[1])); NEXT(2);
+movac: eax = ecx; NEXT(1);
+cmp:   a = eax; b = ecx; NEXT(1);
+jg:    if (a > b) w = code + w[1]; else w += 2; NEXT(0);
+jl:    if (a < b) w = code + w[1]; else w += 2; NEXT(0);
+esi:   esi += (int32_t)w[1]; NEXT(2);
+#undef NEXT
+end:   return;
+}
+
+// Words each op takes, its own included.
+static const uint8_t s_opLen[OP_COUNT] = { 1, 1, 2, 2, 2, 3, 2, 2, 2, 1, 1, 2, 2, 2 };
+
+// Whether verified bytecode can go through vmRunForward().
+static bool vmForward(const uint32_t* w, uint32_t words)
+{
+	uint8_t* starts = (uint8_t*)calloc(words + 1, 1);
+	if (!starts) return false;
+	uint32_t lastOp = OP_COUNT;
+	for (uint32_t pc = 0; pc < words; pc += s_opLen[w[pc] & 0xff]) {
+		starts[pc] = 1;
+		lastOp = w[pc] & 0xff;
+	}
+	bool ok = lastOp == OP_END;
+	for (uint32_t pc = 0; ok && pc < words; pc += s_opLen[w[pc] & 0xff]) {
+		const uint32_t op = w[pc] & 0xff;
+		if ((op == OP_JG || op == OP_JL) && (w[pc + 1] <= pc || !starts[w[pc + 1]])) ok = false;
+	}
+	free(starts);
+	return ok;
+}
+
 // Checks a module's bytecode once at load, so the tick can trust it.
 static bool vmVerify(const uint32_t* w, uint32_t words)
 {
-	static const uint8_t len[OP_COUNT] = { 1, 1, 2, 2, 2, 3, 2, 2, 2, 1, 1, 2, 2, 2 };
 	bool ended = false;
 	for (uint32_t pc = 0; pc < words; ) {
 		uint32_t op = w[pc] & 0xff;
-		if (op >= OP_COUNT || pc + len[op] > words) return false;
+		if (op >= OP_COUNT || pc + s_opLen[op] > words) return false;
 		if (op == OP_CALL && (w[pc] >> 8) >= NODE_COUNT) return false;
 		if ((op == OP_JG || op == OP_JL) && w[pc + 1] >= words) return false;
 		if (op == OP_END) ended = true;
-		pc += len[op];
+		pc += s_opLen[op];
 	}
 	return ended;
 }
@@ -1127,7 +1181,9 @@ static void tick(void)
 	for (uint8_t* n = PTR(s_timerHead, 0); n; ) {
 		uint8_t* node = n;
 		n = PTR(node, 0);
-		vmRun((const AemsMod*)PTR(node, 8), PTR(node, 0xc));
+		const AemsMod* m = (const AemsMod*)PTR(node, 8);
+		if (m->forward) vmRunForward(m->code, PTR(node, 0xc));
+		else            vmRun(m, PTR(node, 0xc));
 	}
 	s_inTick = false;
 	while (s_grave) {
@@ -1142,8 +1198,10 @@ static float s_accumMs;   // time not yet covered by a tick
 void aemsUpdate(float seconds)
 {
 	s_accumMs += seconds * 1000.0f;
-	// A long hitch catches up at most 100 ms, as the timer would have queued.
-	if (s_accumMs > 5.0f * AEMS_TICK_MS) s_accumMs = 5.0f * AEMS_TICK_MS;
+	// A long hitch catches up at most 100 ms, as the timer would have queued. The Old
+	// 3DS edition stops at two ticks: more would make a slow frame slower still.
+	const float most = (NFS_O3DS ? 2.0f : 5.0f) * AEMS_TICK_MS;
+	if (s_accumMs > most) s_accumMs = most;
 	while (s_accumMs >= AEMS_TICK_MS) {
 		s_accumMs -= AEMS_TICK_MS;
 		tick();
@@ -1291,6 +1349,8 @@ AemsBank* aemsLoad(const char* path, int bus)
 		m->hdr = hdr;
 		m->code = (const uint32_t*)(file + mr.codeOff);
 		m->words = mr.words;
+		m->forward = vmForward(m->code, m->words);
+		if (!m->forward) dlogf("%s: module %u does not run straight through", b->name, (unsigned)i);
 		b->nmods++;
 		W32(hdr, 0x14, CB_CTOR);
 		WPTR(hdr, 0x18, hdr);

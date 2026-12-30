@@ -139,11 +139,12 @@ void world_set_lod_view(const World* w, const float eye[3], const float fwd[3],
 
 // The level of detail to draw a car at from that view: 0 (A) .. 3 (D), never below
 // `minLod`, or -1 for a car too small on screen to draw at all, shadow, neon and flares
-// included. `minLod` with no view set or DbgNearLod on (CarRenderInfo::Render).
-int world_car_lod(const World* w, const float pos[3], int minLod);
+// included. `minLod` with no view set or DbgNearLod on (CarRenderInfo::Render). `was` is the
+// level it was last drawn at, which the Old 3DS edition keeps a little longer; -1 for none.
+int world_car_lod(const World* w, const float pos[3], int minLod, int was);
 // PORT: the same for traffic, which keeps each level for one swap size longer than retail
 // (A out to about 30 m instead of 13), so the cars beside the player's are detailed ones.
-int world_traffic_lod(const World* w, const float pos[3], int minLod);
+int world_traffic_lod(const World* w, const float pos[3], int minLod, int was);
 // A car's size on screen in pixels, 0 with no view set (eView::GetPixelSize).
 int world_car_pixels(const World* w, const float pos[3]);
 // How far a car at level C is from B's swap size down to C's: 1 at B's, 0 at C's. The

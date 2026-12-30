@@ -14,6 +14,7 @@
  */
 #include "vp6_display.h"
 #include "../dbglog.h"
+#include "../edition.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -420,6 +421,14 @@ static bool decode_bitstream_frame(Vp6Player *p, bool *wroteFrame) {
     int size = 0;
     bool key = false;
 
+    p->passed = 0;
+    if (p->due > p->demux.frame + (unsigned)(p->fps / 2)) {
+        if (p->due > p->nb_frames)
+            return false; /* the clip's time is up */
+        p->passed = ea_demux_catch_up(&p->demux, p->due);
+    }
+    p->passedTotal += p->passed;
+
     if (!ea_demux_read_video_packet(&p->demux, &data, &size, &key))
         return false;
 
@@ -428,7 +437,13 @@ static bool decode_bitstream_frame(Vp6Player *p, bool *wroteFrame) {
 
     AVPacket pkt = { .data = data, .size = size };
     int got_frame = 0;
+    const u64 t0 = svcGetSystemTick();
     int ret = ff_vp56_decode_frame(&p->ctx, p->frame, &got_frame, &pkt);
+    const u64 dt = svcGetSystemTick() - t0;
+    p->vp6Frames++;
+    p->vp6TicksTotal += dt;
+    if (dt > p->vp6TicksMax)
+        p->vp6TicksMax = dt;
     av_free(data);
 
     if (ret < 0 || !got_frame)
@@ -517,6 +532,10 @@ static void request_decode(Vp6Player *p) {
     LightEvent_Signal(&p->evStart);
 }
 
+void vp6_player_set_due(Vp6Player *p, unsigned frame) {
+    p->due = frame;
+}
+
 bool vp6_player_advance(Vp6Player *p) {
     if (!p->pipelineStarted) {
         p->pipelineStarted = true;
@@ -562,13 +581,17 @@ bool vp6_player_advance(Vp6Player *p) {
             return false;
         if (wroteFrame)
             upload_frame(p, p->dispBuf);
-        p->frames_decoded++;
+        p->frames_decoded += 1 + p->passed;
         return true;
     }
 
     /* The worker has been decoding p->workBuf since the last call. Take its result, then
-     * start it on the next frame while this one is shown. */
-    LightEvent_Wait(&p->evDone);
+     * start it on the next frame while this one is shown. A decode here can take longer
+     * than an Old 3DS's button press, so that one comes back for it. */
+    if (NFS_O3DS && !LightEvent_TryWait(&p->evDone))
+        return true;
+    if (!NFS_O3DS)
+        LightEvent_Wait(&p->evDone);
     LightEvent_Clear(&p->evDone);
     p->decodeInFlight = false;
 
@@ -583,7 +606,7 @@ bool vp6_player_advance(Vp6Player *p) {
     /* Otherwise it was a duplicate chunk: dispBuf stays up, and workBuf, which was not
      * written, is used again. */
 
-    p->frames_decoded++;
+    p->frames_decoded += 1 + p->passed;
     request_decode(p);
     return true;
 }
@@ -609,6 +632,15 @@ void vp6_player_close(Vp6Player *p) {
         threadJoin(p->decodeThread, U64_MAX);
         threadFree(p->decodeThread);
         p->threaded = false;
+    }
+
+    if (p->vp6Frames) {
+        const double tickMs = SYSCLOCK_ARM11 / 1000.0;
+        char b[120];
+        snprintf(b, sizeof(b), "decode: %lu frames, %.1f ms avg / %.1f ms max per frame, %u skipped to keep up",
+                 (unsigned long)p->vp6Frames, p->vp6TicksTotal / tickMs / p->vp6Frames,
+                 p->vp6TicksMax / tickMs, p->passedTotal);
+        perflog(b);
     }
 
     /* After the join: the worker is the one issuing Y2R conversions. */

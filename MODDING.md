@@ -41,7 +41,7 @@ Without a window (any system, or for scripts), with the Tools folder's command l
 nfsu2-3ds mods --mod "<the mod's folder>" --pc "<NFSU2 PC install>" --gamedir "<SD card>/nfsu2data"
 ```
 
-or the same from Python 3 (it then needs numpy, Pillow, lz4, pefile, unicorn and capstone,
+or the same from Python 3 (it then needs numpy, lz4, pefile, unicorn and capstone,
 and ffmpeg, vgmstream-cli and dspenc on the PATH; `tools/toolbin.py` says where each is
 looked for):
 
