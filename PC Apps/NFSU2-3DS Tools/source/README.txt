@@ -5,9 +5,10 @@ Everything the three programs in the folder above are made from: the apps
 (nfsu2_app.py, nfsu2_gui.py, stage.py), every packer they run, the build
 script and the icons. The same files are the project's tools/ folder.
 
-Run without the exes (any system with Python 3 and: pip install numpy pillow
-lz4 pefile unicorn capstone; plus ffmpeg with libx264, vgmstream-cli and
-dspenc on PATH -- build dspenc with `cc -O2 -o dspenc src/dspenc.c -lm`):
+Run without the exes (any system with Python 3 and: pip install numpy
+lz4 pefile unicorn capstone; plus ffmpeg with libx264, vgmstream-cli,
+dspenc and etmenc on PATH -- build the last two with `cc -O2 -o dspenc
+src/dspenc.c -lm` and `cc -O3 -o etmenc src/etmenc.c -lm`):
 
   python3 nfsu2_app.py setup --pc "<PC game folder>" --gamedir "<SD>/nfsu2"
   python3 nfsu2_app.py mods --mod "<mod folder>" --pc "<PC game folder>" --gamedir "<SD>/nfsu2"

@@ -2,6 +2,7 @@
 // player's projected headlight beam. See carlights.h. The constants are retail's: the
 // flares' from Speed.elf, the light on the road's from SPEED2.EXE (the GameCube build
 // draws none; see ROAD_ALPHA).
+#include "model3d.h"
 #include "carlights.h"
 #include "shaders.h"
 
@@ -111,6 +112,9 @@ static const u8 kDefaultBulb[3] = { 0x90, 0xaa, 0x90 };
 
 // Gap in metres between a racer's foremost headlamp and the quad's near edge.
 #define ROAD_LAMP_GAP   1.25f
+// A box round the quad that holds it whichever way the car faces and the road slopes.
+#define ROAD_VIEW_XY    14.0f
+#define ROAD_VIEW_Z     30.0f
 #define ROAD_QUADS      (ROAD_GRID_X * ROAD_GRID_Y)
 // Drapes kept per frame, one a car: the reflection pass and both eyes share them.
 #define ROAD_CACHE      48
@@ -792,38 +796,53 @@ float carlights_head_x(const CarLights* l) {
 
 // Builds the headlights' light on the road, texture 2PLAYERHEADLIGHT1 in the bulb's
 // colour, from 3 m to 23 m ahead of the car. Returns the quads written, 0 for a tilted
-// car. `eye` enables the kerb depth pull; pass NULL in the reflection, whose eye is the
-// mirrored one (RenderTextureHeadlights, Speed.elf 0x80236f98, SPEED2.EXE 0x60d5d0).
+// car or one whose light is out of `view`. `view` also gives the eye the kerb depth pull
+// needs; pass NULL in the reflection, whose eye is the mirrored one (RenderTextureHeadlights, Speed.elf 0x80236f98, SPEED2.EXE 0x60d5d0).
 static int roadLight(Quad* out, const CarLights* l, const float rot[3][3],
-		const float origin[3], bool airborne, const float* eye) {
+		const float origin[3], bool airborne, const CarNeonView* view) {
 	if (rot[2][2] < ROAD_UPRIGHT)
 		return 0;
+	// Off to the side of the view there is no quad to see and no road to look up.
+	if (view) {
+		const float half[3] = { ROAD_VIEW_XY, ROAD_VIEW_XY, ROAD_VIEW_Z };
+		float mid[3];
+		for (int i = 0; i < 3; i++)
+			mid[i] = origin[i] + ROAD_OFF_X * rot[0][i] - view->eye[i];
+		if (!boxInView(mid, half, view))
+			return 0;
+	}
+	const float* const eye = view ? view->eye : NULL;
 	// Retail's quad starts 3 m ahead of the origin whatever the car, so it comes out from
 	// under a long van's or bus's nose. Kept on purpose.
 	const RoadDrape* d = roadDrape(l, rot, origin, ROAD_OFF_X, airborne);
 	// The PC's whole bulb colour; the TEV doubles colour but not alpha.
 	const u8 rgba[4] = { l->beam[0], l->beam[1], l->beam[2], ROAD_ALPHA };
 	static const int tri[QUAD_VERTS][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 0, 1 } };
+	float pts[ROAD_GRID_X + 1][ROAD_GRID_Y + 1][3];
+	memcpy(pts, d->pts, sizeof(pts));
+	if (eye) {
+		// Kerb fix: move toward the eye along its line of sight (ROAD_PULL).
+		for (int i = 0; i <= ROAD_GRID_X; i++) {
+			for (int j = 0; j <= ROAD_GRID_Y; j++) {
+				float* p = pts[i][j];
+				const float e[3] = { eye[0] - p[0], eye[1] - p[1], eye[2] - p[2] };
+				const float dist = sqrtf(dot3(e, e));
+				float t = ROAD_PULL;
+				if (dist * t > ROAD_PULL_MAX)
+					t = ROAD_PULL_MAX / dist;
+				for (int c = 0; c < 3; c++)
+					p[c] += e[c] * t;
+			}
+		}
+	}
 	int n = 0;
 	for (int i = 0; i < ROAD_GRID_X; i++) {
 		for (int j = 0; j < ROAD_GRID_Y; j++) {
 			Quad* o = &out[n++];
 			for (int k = 0; k < QUAD_VERTS; k++) {
 				const int a = i + tri[k][0], b = j + tri[k][1];
-				float p[3];
-				memcpy(p, d->pts[a][b], sizeof(p));
 				static const u8 kDark[4] = { 0, 0, 0, 0 };
-				if (eye) {
-					// Kerb fix: move toward the eye along its line of sight (ROAD_PULL).
-					const float e[3] = { eye[0] - p[0], eye[1] - p[1], eye[2] - p[2] };
-					const float dist = sqrtf(dot3(e, e));
-					float t = ROAD_PULL;
-					if (dist * t > ROAD_PULL_MAX)
-						t = ROAD_PULL_MAX / dist;
-					for (int c = 0; c < 3; c++)
-						p[c] += e[c] * t;
-				}
-				put(&o->v[k], p, d->lit[a][b] ? rgba : kDark, (float)a / ROAD_GRID_X,
+				put(&o->v[k], pts[a][b], d->lit[a][b] ? rgba : kDark, (float)a / ROAD_GRID_X,
 					(float)b / ROAD_GRID_Y);
 			}
 			o->tex = TEX_ROAD;
@@ -834,6 +853,21 @@ static int roadLight(Quad* out, const CarLights* l, const float rot[3][3],
 
 static void drawQuads(FlareVert* base, int nv, const int start[LIGHTS_NTEX],
 	const int count[LIGHTS_NTEX], const C3D_Mtx* vp, const float gain[3]);
+
+// The cars' quads waiting to go down in one draw (carlights_batch).
+#define BATCH_QUADS ((CARKIT_LIGHTS * 2 + ROAD_QUADS) * 3)
+static Quad s_quads[BATCH_QUADS];
+static int s_quadN;
+static const C3D_Mtx* s_batchVp;   // NULL: each car's lights are drawn at once
+
+static void flushQuads(const C3D_Mtx* vp, const float gain[3]);
+
+void carlights_batch(const C3D_Mtx* vp) {
+	if (!vp && s_batchVp && s_quadN)
+		flushQuads(s_batchVp, NULL);
+	s_quadN = 0;
+	s_batchVp = vp;
+}
 
 void carlights_draw(const CarLights* l, const C3D_Mtx* vp, const CarNeonView* v,
 		const float rot[3][3], const float origin[3], u32 flags, const float gain[3]) {
@@ -852,7 +886,9 @@ void carlights_draw(const CarLights* l, const C3D_Mtx* vp, const CarNeonView* v,
 	const FlareParams* const* headRows = (flags & CARLIGHTS_FRONTEND) ? feRows
 		: (flags & CARLIGHTS_MIRROR) ? rvmRows : raceRows;
 
-	static Quad quads[CARKIT_LIGHTS * 2 + ROAD_QUADS];
+	if (s_quadN + CARKIT_LIGHTS * 2 + ROAD_QUADS > BATCH_QUADS)
+		flushQuads(vp, NULL);
+	Quad* const quads = s_quads + s_quadN;
 	int nq = 0;
 	const int lamps = (flags & CARLIGHTS_NO_FLARES) ? 0 : l->lights;
 	for (int i = 0; i < lamps; i++) {
@@ -881,9 +917,17 @@ void carlights_draw(const CarLights* l, const C3D_Mtx* vp, const CarNeonView* v,
 	}
 	if ((flags & CARLIGHTS_HEAD_ON) && !(flags & (CARLIGHTS_FRONTEND | CARLIGHTS_MIRROR)))
 		nq += roadLight(quads + nq, l, rot, origin, (flags & CARLIGHTS_AIRBORNE) != 0,
-			(flags & CARLIGHTS_REFLECTION) ? NULL : v->eye);
-	if (!nq)
-		return;
+			(flags & CARLIGHTS_REFLECTION) ? NULL : v);
+	s_quadN += nq;
+	if (!s_batchVp && s_quadN)
+		flushQuads(vp, gain);
+}
+
+// Draws what s_quads holds and empties it.
+static void flushQuads(const C3D_Mtx* vp, const float gain[3]) {
+	const Quad* const quads = s_quads;
+	const int nq = s_quadN;
+	s_quadN = 0;
 	if (s_used + nq * QUAD_VERTS > FRAME_VERTS) {
 		static bool said;
 		if (!said && s_log) {
@@ -941,10 +985,14 @@ static void drawQuads(FlareVert* base, int nv, const int start[LIGHTS_NTEX],
 	// Vertex colours count 0x80 as full and carneon_light_env() doubles them back. Colour
 	// only: the PC's textures and shaders used here leave alpha as it is.
 	carneon_light_env(gain);
+	bool first = true;
 	for (int t = 0; t < LIGHTS_NTEX; t++) {
 		if (!count[t])
 			continue;
 		C3D_TexBind(0, &s_tex[t]);
+		if (first)
+			model3d_draw_prime();
+		first = false;
 		C3D_DrawArrays(GPU_TRIANGLES, start[t], count[t]);
 	}
 

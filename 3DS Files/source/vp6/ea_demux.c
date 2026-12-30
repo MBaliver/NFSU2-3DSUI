@@ -120,6 +120,38 @@ void ea_demux_close(EaDemuxer *demux) {
     memset(demux, 0, sizeof(*demux));
 }
 
+uint32_t ea_demux_catch_up(EaDemuxer *demux, uint32_t due) {
+    const long at = ftell(demux->f);
+    uint32_t tag, size, passed = 0;
+
+    if (at < 0)
+        return 0;
+    if (demux->scanFrame < demux->frame) {
+        demux->scanFrame = demux->frame;
+        demux->scanAt = at;
+    }
+    while (demux->scanFrame <= due) {
+        if (fseek(demux->f, demux->scanAt, SEEK_SET) != 0 ||
+                !read_chunk_header(demux, &tag, &size, false) ||
+                size < 8 || tag == 0 || tag == SCEl_TAG || tag == SEND_TAG)
+            break;
+        if (tag == MV0K_TAG) {
+            demux->keyAt = demux->scanAt;
+            demux->keyFrame = demux->scanFrame;
+        }
+        if (tag == MV0K_TAG || tag == MV0F_TAG)
+            demux->scanFrame++;
+        demux->scanAt += (long)size;
+    }
+    if (demux->keyFrame > demux->frame && fseek(demux->f, demux->keyAt, SEEK_SET) == 0) {
+        passed = demux->keyFrame - demux->frame;
+        demux->frame = demux->keyFrame;
+        return passed;
+    }
+    fseek(demux->f, at, SEEK_SET);
+    return 0;
+}
+
 bool ea_demux_read_video_packet(EaDemuxer *demux, uint8_t **out_data,
                                  int *out_size, bool *out_key) {
     for (;;) {
@@ -133,6 +165,7 @@ bool ea_demux_read_video_packet(EaDemuxer *demux, uint8_t **out_data,
         uint32_t payload_size = size - 8;
 
         if (tag == MV0K_TAG || tag == MV0F_TAG) {
+            demux->frame++;
             if (payload_size == 0) {
                 /* Empty video chunk (duplicate frame): treat as a zero-byte
                  * packet the caller can skip decoding for. */

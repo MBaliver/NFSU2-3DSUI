@@ -23,6 +23,12 @@ typedef struct EaDemuxer {
     double   fps;      /* tb_den / tb_num, precomputed */
 
     bool big_endian;   /* chunk size fields are big-endian (rare EA variant) */
+
+    uint32_t frame;                /* the next video chunk's number */
+    long     scanAt;               /* ea_demux_catch_up()'s own place in the file */
+    uint32_t scanFrame;
+    long     keyAt;                /* the last keyframe it passed */
+    uint32_t keyFrame;
 } EaDemuxer;
 
 /* Opens 'path', scans the MVhd (+ skips SCHl/audio headers) so nb_frames/
@@ -31,6 +37,10 @@ typedef struct EaDemuxer {
 bool ea_demux_open(EaDemuxer *demux, const char *path);
 
 void ea_demux_close(EaDemuxer *demux);
+
+/* For a decoder that is late: moves on to the last keyframe at or before frame `due`,
+ * if there is one ahead. Returns how many video chunks that passes over. */
+uint32_t ea_demux_catch_up(EaDemuxer *demux, uint32_t due);
 
 /* Reads forward from the current file position to the next MV0K/MV0F video
  * chunk, and returns its raw VP6 payload in a freshly av_malloc'd buffer

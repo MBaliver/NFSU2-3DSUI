@@ -387,7 +387,7 @@ def render(args):
     """--render: composite one car's skin with the given paint, vinyls and
     doorline, and save it as a PNG."""
     import numpy as np
-    from PIL import Image
+    from png_write import write_png
     nfsv = Nfsv(args.nfsv)
     data = open(os.path.join(args.pc_root, pp.GLOBAL_BUN), "rb").read()
     table = pp.paint_table(pp.read_parts(data))
@@ -413,7 +413,7 @@ def render(args):
     skin = compose(nfsv, base, [base] * SWATCHES, layers)
     a = skin.reshape(nfsv.h, nfsv.w)
     rgb = np.stack([(a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF], axis=-1).astype(np.uint8)
-    Image.fromarray(rgb).save(args.render)
+    write_png(args.render, nfsv.w, nfsv.h, rgb.tobytes())
     print("wrote %s" % args.render)
 
 

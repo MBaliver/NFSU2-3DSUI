@@ -260,6 +260,7 @@ extern u32 g_hlDefer;
 // the two passes for the look sweep's beam2pass step; model3d_headlight_full()
 // is how many of the frame's beam batches went one pass.
 extern u32 g_hlOnePass;
+extern u32 g_fogPrime;   // the draw after a shader change (config DbgPrime)
 extern u32 g_blendCut;   // 1: alpha test GREATER 0 on blended batches
 void model3d_beam_two_pass(bool on);
 u32 model3d_headlight_full(void);
@@ -431,6 +432,10 @@ void model3d_fog_enable(bool on);
 // Turns the fog off again and has a zero-area draw take the mode and program
 // change.
 void model3d_post_pass_prime(void);
+// The same for a pass that draws into the scene (lights, shadows, rain...): call
+// once all its state is set, right before the first draw. The fog stays as it is.
+// Only the Old 3DS edition needs it; it does nothing in the other.
+void model3d_draw_prime(void);
 // A multiplier on the fog's visibility (1 = clear) per eye depth z, laid over
 // the curve model3d_fog_set builds; NULL for none (the rain's share).
 // `ctx` must outlive the shape. The LUT goes up on the next fog enable.

@@ -30,11 +30,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import jdlz  # noqa: E402
 import huff  # noqa: E402
 from scan_texture_formats import iter_table_entries, find_leaves_by_type  # noqa: E402
-
-try:
-    from PIL import Image
-except ImportError:
-    Image = None
+from png_write import write_png  # noqa: E402
 
 
 def _unpack565(c):
@@ -294,10 +290,8 @@ def main():
     for i, (name, w, h, fmt, rgba) in enumerate(iter_textures(data, exe_path=exe_path)):
         base = name if name else f"tex_{i}"
         base = f"{base}_{fmt}_{w}x{h}"
-        if Image is not None:
-            Image.frombytes("RGBA", (w, h), rgba).save(
-                os.path.join(args.out_dir, base + ".png"))
-        if args.raw or Image is None:
+        write_png(os.path.join(args.out_dir, base + ".png"), w, h, rgba)
+        if args.raw:
             with open(os.path.join(args.out_dir, base + ".rgba"), "wb") as f:
                 f.write(rgba)
         count += 1

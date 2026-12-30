@@ -120,11 +120,7 @@ static av_always_inline uint32_t AV_RB24(const void *p)
     const uint8_t *a = (const uint8_t *)p;
     return ((uint32_t)a[0] << 16) | (a[1] << 8) | a[2];
 }
-static av_always_inline uint32_t AV_RB32(const void *p)
-{
-    const uint8_t *a = (const uint8_t *)p;
-    return ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | (a[2] << 8) | a[3];
-}
+static av_always_inline uint32_t AV_RB32(const void *p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
 static av_always_inline uint16_t AV_RL16(const void *p)
 {
     const uint8_t *a = (const uint8_t *)p;

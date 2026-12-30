@@ -41,7 +41,7 @@
 typedef struct {
 	float d[AI_AVG_MAX];
 	u8    cap, count, idx;   // slots in use, samples held, next slot to write
-	float sum, avg;
+	float sum;
 } AiAverage;
 
 // The memory behind one P/I/D error (retail PidError). The first average holds
@@ -77,9 +77,9 @@ typedef struct {
 // One AI driver. The caller sets the target (steerTo, lateral_m, desired) and
 // calls aidriver_drive once a frame.
 typedef struct {
-	// The error memories; slipSigned and slipAbs are the wheel slip's.
+	// The error memories; slipSigned is the wheel slip's.
 	// PsychoDriver +0x248 / +0x24C / +0x250 / +0x254 / +0x258 / +0x25C.
-	AiPidError heading, lateral, blended, throttle, slipSigned, slipAbs;
+	AiPidError heading, blended, throttle, slipSigned;
 
 	float steerTo[2];   // +0x204, the world XY point being steered at
 	float lateral_m;    // DriveTarget::GetLateralOffset, metres right of line

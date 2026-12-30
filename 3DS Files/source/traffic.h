@@ -105,6 +105,7 @@ typedef struct {
 	int   nNodes;
 	int   cur;         // the node the car is past, toward cur + 1
 	bool  walkEnded;   // a dead end or a route's end: no more nodes
+	bool  scrubbed;    // the nodes' speeds are smoothed and need no other pass
 	int   walkPoint;   // the route point the walk has reached; it may be past the
 	bool  walkFwd;     //   last node, as points too close together get no node
 	float cornerS;     // metres along the walk of the last corner taken (+0x358)
