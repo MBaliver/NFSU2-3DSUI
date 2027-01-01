@@ -1415,13 +1415,14 @@ static void setCommonState(Model3DPass pass) {
 
 // ------------------------------------------------ sub-section frustum cull
 //
-// The four side planes of the frustum, in world space, as world.c pulls them out
-// of the view-projection matrix. s_cullOn is false for everything drawn with its
-// own model matrix (the car, the skydome, the shadow quad, a frontend room):
-// their batch boxes are in model space.
-static float s_cullPlanes[4][4];
-static float s_cullAbs[4][3];   // the normals with their signs off
-static u8 s_cullFar[4][3];   // per plane and axis, 1 when a box's high side is the inner one
+// The planes of the frustum, in world space, as world.c pulls them out of the view-
+// projection matrix (model3d_set_cull_planes). s_cullOn is false for everything
+// drawn with its own model matrix (the car, the skydome, the shadow quad, a
+// frontend room): their batch boxes are in model space.
+static float s_cullPlanes[MODEL3D_CULL_PLANES][4];
+static int s_cullN = 0;
+static float s_cullAbs[MODEL3D_CULL_PLANES][3];   // the normals with their signs off
+static u8 s_cullFar[MODEL3D_CULL_PLANES][3];   // per plane and axis, 1 when a box's high side is the inner one
 static bool  s_cullOn = false;
 
 // Which side of BATCH_TURNTABLE the batch loop keeps while
@@ -1450,14 +1451,15 @@ static u32 s_lodDrawnB = 0;
 // draw it.
 static u32 s_lodFrame = 1;
 
-void model3d_set_cull_planes(const float planes[4][4])
+void model3d_set_cull_planes(const float planes[MODEL3D_CULL_PLANES][4], int n)
 {
 	if (!planes) {
 		s_cullOn = false;
 		return;
 	}
-	memcpy(s_cullPlanes, planes, sizeof(s_cullPlanes));
-	for (int k = 0; k < 4; k++)
+	s_cullN = n;
+	memcpy(s_cullPlanes, planes, (size_t)n * sizeof(s_cullPlanes[0]));
+	for (int k = 0; k < n; k++)
 		for (int a = 0; a < 3; a++)
 		{
 			s_cullFar[k][a] = planes[k][a] >= 0.0f;
@@ -1781,10 +1783,9 @@ void model3d_draw_stats(u32* outCalls, u32* outTris)
 	if (outTris)  *outTris  = s_drawTris;
 }
 
-// Tests a box against the four side planes: 0 outside, 1 straddling, 2 fully
+// Tests a box against the view's planes: 0 outside, 1 straddling, 2 fully
 // inside. The corner furthest along a plane's normal says outside, the opposite
-// one a straddle. Four planes, not six: near and far are already bounded by
-// world.c's draw radius (retail eViewPlatInterface::GetVisibleStateSB, Speed.elf
+// one a straddle (retail eViewPlatInterface::GetVisibleStateSB, Speed.elf
 // 0x801e9608, with the planes SetupSceneryCullInfoPlat 0x801d7280 caches).
 static int boxState(const float lo[3], const float hi[3])
 {
@@ -1793,7 +1794,7 @@ static int boxState(const float lo[3], const float hi[3])
 	// The same test on the box's middle and size (both doubled), with fewer multiplies.
 	const float cx = lo[0] + hi[0], cy = lo[1] + hi[1], cz = lo[2] + hi[2];
 	const float ex = hi[0] - lo[0], ey = hi[1] - lo[1], ez = hi[2] - lo[2];
-	for (int k = 0; k < 4; k++) {
+	for (int k = 0; k < s_cullN; k++) {
 		const float* p = s_cullPlanes[k];
 		const float* a = s_cullAbs[k];
 		const float mid = p[0] * cx + p[1] * cy + p[2] * cz + p[3] * 2.0f;
@@ -1805,7 +1806,7 @@ static int boxState(const float lo[3], const float hi[3])
 	}
 	return state;
 #endif
-	for (int k = 0; k < 4; k++) {
+	for (int k = 0; k < s_cullN; k++) {
 		const float* p = s_cullPlanes[k];
 		const u8* f = s_cullFar[k];
 		const float* const box[2] = { lo, hi };
@@ -4092,7 +4093,7 @@ static void resetPaintStages(bool* boundPaint) {
 
 // ---- the projected headlight's half of drawBatchPass (model3d.h)
 //
-// Whether a box meets the beam's textured frustum: the corner
+// Whether a box meets the beam's lit frustum: the corner
 // furthest along each plane's normal, outside when that is behind one.
 static bool hlBoxIn(const float lo[3], const float hi[3])
 {
@@ -4611,13 +4612,18 @@ void model3d_beam_scissor_stats(u16 outRect[4], float* outShare)
 		*outShare = s_hlScShare;
 }
 
-// The beam's box in framebuffer pixels; false when it is the whole target
-// (or the corners give nothing in front of the eye to go by).
-static bool hlScreenBox(const C3D_Mtx* vp, u32 fbW, u32 fbH, u32 out[4])
+// The box of eight corners (s_hl.corners' order) in framebuffer pixels: whether it is
+// part of the target, all of it, or nothing of it, when out is one pixel, an empty
+// scissor not being expressible.
+enum { HL_BOX_NONE, HL_BOX_PART, HL_BOX_ALL };
+static int hlScreenBox(const C3D_Mtx* vp, const float corners[8][3], u32 fbW, u32 fbH,
+		u32 out[4])
 {
 	float c[8][4];
+	out[0] = out[1] = 0;
+	out[2] = out[3] = 1;
 	for (int i = 0; i < 8; i++) {
-		const float* p = s_hl.corners[i];
+		const float* p = corners[i];
 		for (int k = 0; k < 4; k++)
 			c[i][k] = vp->r[k].x * p[0] + vp->r[k].y * p[1] + vp->r[k].z * p[2] + vp->r[k].w;
 	}
@@ -4649,17 +4655,13 @@ static bool hlScreenBox(const C3D_Mtx* vp, u32 fbW, u32 fbH, u32 out[4])
 		}
 	#undef HL_TAKE
 	if (!n)
-		return false;
+		return HL_BOX_NONE;
 	if (x0 < -1.0f) x0 = -1.0f;
 	if (y0 < -1.0f) y0 = -1.0f;
 	if (x1 > 1.0f) x1 = 1.0f;
 	if (y1 > 1.0f) y1 = 1.0f;
-	if (x1 <= x0 || y1 <= y0) {
-		// Wholly off screen: an empty box is not expressible, so one pixel.
-		out[0] = out[1] = 0;
-		out[2] = out[3] = 1;
-		return true;
-	}
+	if (x1 <= x0 || y1 <= y0)
+		return HL_BOX_NONE;
 	const float l = floorf((x0 + 1.0f) * 0.5f * (float)fbW) - 1.0f;
 	const float r = ceilf((x1 + 1.0f) * 0.5f * (float)fbW) + 1.0f;
 	const float t = floorf((y0 + 1.0f) * 0.5f * (float)fbH) - 1.0f;
@@ -4668,11 +4670,54 @@ static bool hlScreenBox(const C3D_Mtx* vp, u32 fbW, u32 fbH, u32 out[4])
 	out[1] = t < 0.0f ? 0u : (u32)t;
 	out[2] = r > (float)fbW ? fbW : (u32)r;
 	out[3] = bt > (float)fbH ? fbH : (u32)bt;
-	return !(out[0] == 0 && out[1] == 0 && out[2] == fbW && out[3] == fbH);
+	return out[0] == 0 && out[1] == 0 && out[2] == fbW && out[3] == fbH ? HL_BOX_ALL
+		: HL_BOX_PART;
+}
+
+// The view the blended batches' beam is scissored in: set when the queue is flushed
+// before them, off again after them.
+static C3D_Mtx s_hlVp;
+static bool s_hlVpOn = false;
+
+// The screen box of the beam over a batch: of the slice of its solid between the
+// batch's nearest and furthest points along it. A light shaft is mostly outside that,
+// and there its overlay adds black.
+static int hlBatchBox(const ModelBatch* b, u32 out[4])
+{
+	C3D_FrameBuf* fb = C3D_GetFrameBuf();
+	if (!s_hlVpOn || !fb || !fb->width || !fb->height)
+		return HL_BOX_ALL;
+	// The two end planes face each other, so their sum is the beam's length anywhere.
+	const float* p = s_hl.planes[4];
+	const float* q = s_hl.planes[5];
+	const float len = p[3] + q[3] + (p[0] + q[0]) * b->lo[0] + (p[1] + q[1]) * b->lo[1] +
+		(p[2] + q[2]) * b->lo[2];
+	float d0 = p[3], d1 = p[3];
+	for (int k = 0; k < 3; k++) {
+		const float a = p[k] * b->lo[k], c = p[k] * b->hi[k];
+		d0 += a < c ? a : c;
+		d1 += a < c ? c : a;
+	}
+	if (!(len > 0.0f))
+		return HL_BOX_ALL;
+	const float t0 = d0 > 0.0f ? d0 / len : 0.0f, t1 = d1 < len ? d1 / len : 1.0f;
+	if (t1 < t0)
+		return HL_BOX_NONE;
+	float c[8][3];
+	for (int i = 0; i < 4; i++)
+		for (int k = 0; k < 3; k++) {
+			const float n = s_hl.corners[i][k], e = s_hl.corners[i | 4][k] - n;
+			c[i][k] = n + e * t0;
+			c[i | 4][k] = n + e * t1;
+		}
+	return hlScreenBox(&s_hlVp, c, fb->width, fb->height, out);
 }
 
 void model3d_beam_flush(const C3D_Mtx* vp)
 {
+	s_hlVpOn = s_hlDeferOn && vp && g_hlScissor && s_hlScMode == 1 && !s_hlScBaseTiny;
+	if (s_hlVpOn)
+		s_hlVp = *vp;
 	s_hlDeferOn = false;
 	if (!s_hlQn)
 		return;
@@ -4689,7 +4734,8 @@ void model3d_beam_flush(const C3D_Mtx* vp)
 	} else if (s_hlScMode == 1 && g_hlScissor && vp && !s_hlScBaseTiny) {
 		C3D_FrameBuf* fb = C3D_GetFrameBuf();
 		u32 box[4];
-		if (fb && fb->width && fb->height && hlScreenBox(vp, fb->width, fb->height, box)) {
+		if (fb && fb->width && fb->height && hlScreenBox(vp, s_hl.corners, fb->width,
+				fb->height, box) != HL_BOX_ALL) {
 			C3D_SetScissor(GPU_SCISSOR_NORMAL, box[0], box[1], box[2], box[3]);
 			for (int k = 0; k < 4; k++)
 				s_hlScRect[k] = (u16)box[k];
@@ -5175,7 +5221,10 @@ static void drawBatchPass(const Model3D* m, u32 paintColor, const u32* slotPaint
 			progDiffuse = bind;
 			boundTex = -2;
 		}
-		if (hlLater) {
+		u32 box[4];
+		const int boxed = hlLater && blendPass && ((m->cells && b->cellCount) ||
+			(m->runs && b->runCount)) ? hlBatchBox(b, box) : HL_BOX_ALL;
+		if (hlLater && boxed != HL_BOX_NONE) {
 			const HlRec r = { .m = m, .b = b, .bind = bind, .us = s_uvS, .ut = s_uvT,
 				.cut = (u8)(!blendPass &&
 					MAT_USAGE(m->texMat[ti]) == MAT_USAGE_PUNCHTHROUGH),
@@ -5185,7 +5234,11 @@ static void drawBatchPass(const Model3D* m, u32 paintColor, const u32* slotPaint
 			} else {
 				// A blended batch's beam goes on at once, before anything else
 				// blends over it; an opaque one past HL_MAX too.
+				if (boxed == HL_BOX_PART)
+					C3D_SetScissor(GPU_SCISSOR_NORMAL, box[0], box[1], box[2], box[3]);
 				progDiffuse = hlOverlay(m, &r, 1, blendPass, boundProg, progDiffuse);
+				if (boxed == HL_BOX_PART)
+					C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 				boundProg = PROG_HL;
 				boundTex = -2;
 				plainTex = -3;

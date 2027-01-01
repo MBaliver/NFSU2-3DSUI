@@ -1536,21 +1536,19 @@ bool carlights_headlight(const CarLights* l, const float rot[3][3], const float 
 	hlRow(out->rows[1], y, cy, z, HL_BIAS, eye, 0.0f);           // t w = w/2 - y'
 	hlRow(out->rows[2], z, HL_CLIP_SCALE, none, 0.0f, eye, HL_CLIP_OFF);
 	hlRow(out->rows[3], z, 1.0f, none, 0.0f, eye, 0.0f);         // w
-	// The textured frustum: |x| <= w / (2 cx), |y| <= w / (2 cy), and the
-	// clip's reach along it. Outside all six the beam's texel is zero.
-	const float ax = HL_BIAS / cx, ay = HL_BIAS / cy;
+	// The lit frustum: the part of |x| <= w / (2 cx), |y| <= w / (2 cy) the texture has
+	// colour in, and the clip's reach along it. Outside the six the beam's texel is zero.
+	const float ax = HL_BIAS / cx * s_beamExtS, ay = HL_BIAS / cy * s_beamExtT;
 	hlRow(out->planes[0], z, ax, x, 1.0f, eye, 0.0f);
 	hlRow(out->planes[1], z, ax, x, -1.0f, eye, 0.0f);
 	hlRow(out->planes[2], z, ay, y, 1.0f, eye, 0.0f);
 	hlRow(out->planes[3], z, ay, y, -1.0f, eye, 0.0f);
 	hlRow(out->planes[4], z, 1.0f, none, 0.0f, eye, -HL_NEAR);
 	hlRow(out->planes[5], z, -1.0f, none, 0.0f, eye, HL_FAR);
-	// Corners of the part of the frustum the texture has colour in; model3d.c scissors
-	// the beam's pass to their box on screen.
+	// Its corners; model3d.c scissors the beam's passes to their box on screen.
 	for (int i = 0; i < 8; i++) {
 		const float d = (i & 4) ? HL_FAR : HL_NEAR;
-		const float ex = ax * s_beamExtS, ey = ay * s_beamExtT;
-		const float sx = (i & 1) ? ex : -ex, sy = (i & 2) ? ey : -ey;
+		const float sx = (i & 1) ? ax : -ax, sy = (i & 2) ? ay : -ay;
 		for (int c = 0; c < 3; c++)
 			out->corners[i][c] = eye[c] + d * (z[c] + sx * x[c] + sy * y[c]);
 	}

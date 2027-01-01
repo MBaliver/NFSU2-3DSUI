@@ -3898,13 +3898,17 @@ void world_retarget(World* w, const float pos[3]) {
 
 // ------------------------------------------------------------- the frustum
 //
-// The four side planes of the view, straight out of the view-projection matrix: a point
-// is inside when x+w, w-x, y+w and w-y are all >= 0, and each of those is a row sum of
-// the matrix. Near and far are left to the draw radius. The screen's 90-degree
-// rotation is already in the matrix.
+// The four side planes of the view and its far one, straight out of the view-projection
+// matrix: a point is inside when x+w, w-x, y+w, w-y and -z are all >= 0, and each of
+// those is a row sum of the matrix. The draw radius does not bound far scenery, and the
+// GPU drops what is past the far plane only after running its vertices. Near is not
+// tested. The screen's 90-degree rotation is already in the matrix.
 typedef struct {
-	float p[4][4];
+	float p[MODEL3D_CULL_PLANES][4];
+	int n;   // how many of them are tested
 } Frustum;
+// Kept past the far plane, in clip z, for the GPU's shorter floats.
+#define FAR_SLACK 0.05f
 
 static void frustumFromVp(const C3D_Mtx* vp, Frustum* f) {
 	const C3D_FVec* r = vp->r;
@@ -3916,12 +3920,17 @@ static void frustumFromVp(const C3D_Mtx* vp, Frustum* f) {
 		f->p[k][2] = r[3].z + s * row->z;
 		f->p[k][3] = r[3].w + s * row->w;
 	}
+	f->p[4][0] = -r[2].x;
+	f->p[4][1] = -r[2].y;
+	f->p[4][2] = -r[2].z;
+	f->p[4][3] = -r[2].w + FAR_SLACK;
+	f->n = MODEL3D_CULL_PLANES;
 }
 
 // Conservative: rejects only when the box's most-positive corner is still on
 // the wrong side of a plane, so a box that straddles the edge is kept.
 static bool aabbOutside(const Frustum* f, const float lo[3], const float hi[3]) {
-	for (int k = 0; k < 4; k++) {
+	for (int k = 0; k < f->n; k++) {
 		const float* p = f->p[k];
 		const float x = (p[0] >= 0.0f) ? hi[0] : lo[0];
 		const float y = (p[1] >= 0.0f) ? hi[1] : lo[1];
@@ -4221,10 +4230,10 @@ void world_draw(const World* w, const C3D_Mtx* vp, const float pos[3],
 		world_gpu_kick();
 	Frustum fr;
 	frustumFromVp(vp, &fr);
-	// The same four planes the section test below uses, handed down to the per-batch and
+	// The same planes the section test below uses, handed down to the per-batch and
 	// per-cell tests inside each section. They are in world space, so they are cleared
 	// again before anything with a model matrix of its own is drawn.
-	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p);
+	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p, fr.n);
 	// DbgNearLod draws every instance at its A model.
 	if (s_lodViewSet && !s_dbgNearLod)
 		model3d_set_lod_view(s_lodViewEye, s_lodViewFwd, s_lodViewH);
@@ -4292,7 +4301,7 @@ void world_draw(const World* w, const C3D_Mtx* vp, const float pos[3],
 	model3d_set_world_origin(NULL);
 	// The props a car knocked loose, each through a matrix of its own, so with the
 	// world-space planes off. The LOD view stays, for each to pick its level.
-	model3d_set_cull_planes(NULL);
+	model3d_set_cull_planes(NULL, 0);
 	if (s_propDraw)
 		s_propDraw(w, vp, ambient, gain, invGamma, s_propDrawUd);
 	model3d_draw_stats(&s_drawnCalls, &s_drawnTris);
@@ -4312,7 +4321,7 @@ u32 world_draw_env(const World* w, const C3D_Mtx* vp, const float eye[3],
 		return 0;
 	Frustum fr;
 	frustumFromVp(vp, &fr);
-	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p);
+	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p, fr.n);
 	model3d_set_lod_view(eye, fwd, 256.0f);
 	model3d_set_env_view(true);
 	model3d_set_world_origin(eye);
@@ -4346,7 +4355,7 @@ u32 world_draw_env(const World* w, const C3D_Mtx* vp, const float eye[3],
 	model3d_draw_stats(&calls1, &tris1);
 	model3d_set_world_origin(NULL);
 	model3d_set_env_view(false);
-	model3d_set_cull_planes(NULL);
+	model3d_set_cull_planes(NULL, 0);
 	model3d_set_lod_view(NULL, NULL, 0.0f);
 	return tris1 - tris0;
 }
@@ -4364,7 +4373,10 @@ u32 world_draw_reflection(const World* w, const C3D_Mtx* vp, const float pos[3],
 		return 0;
 	Frustum fr;
 	frustumFromVp(vp, &fr);
-	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p);
+	// The sides only: the boxes are the real ones and what is drawn is their mirror
+	// images, which are not at the same depth.
+	fr.n = 4;
+	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p, fr.n);
 	model3d_set_lod_view(s_lodViewEye, s_lodViewFwd, s_lodViewH);
 	model3d_set_refl_view(vp);
 	model3d_set_world_origin(s_lodViewEye);
@@ -4400,7 +4412,7 @@ u32 world_draw_reflection(const World* w, const C3D_Mtx* vp, const float pos[3],
 	model3d_reflection_stats(&rf1, &mirrors1);
 	model3d_set_world_origin(NULL);
 	model3d_set_refl_view(NULL);
-	model3d_set_cull_planes(NULL);
+	model3d_set_cull_planes(NULL, 0);
 	model3d_set_lod_view(NULL, NULL, 0.0f);
 	if (outMirrors)
 		*outMirrors = mirrors1 - mirrors0;

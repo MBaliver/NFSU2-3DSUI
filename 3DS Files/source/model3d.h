@@ -174,12 +174,14 @@ void model3d_anim_stats(u32* draws, u32* swaps);
 // frame, like the grid: it is several ms on a big section.
 size_t model3d_build_cull_cells(Model3D* m);
 
-// The four side planes of the view frustum in world space, as world.c pulls
-// them out of the view-projection matrix (`&fr.p[0]`). Set once a frame before
+// The first `n` planes of the view frustum in world space, as world.c pulls
+// them out of the view-projection matrix (`&fr.p[0]`): the four sides, then
+// the far plane (n = 5) where the view is not mirrored. Set once a frame before
 // drawing world sections and cleared with NULL after: anything drawn through a
 // model matrix of its own -- the car, the skydome, the shadow, a frontend
 // room -- has boxes in model space and must not be tested against these.
-void model3d_set_cull_planes(const float planes[4][4]);
+#define MODEL3D_CULL_PLANES 5
+void model3d_set_cull_planes(const float planes[MODEL3D_CULL_PLANES][4], int n);
 
 // Cells built and the grid square they settled on, for the load report.
 void model3d_cull_info(const Model3D* m, int* outCells, float* outCell);
@@ -228,7 +230,7 @@ void model3d_set_env_pick_once(bool on);
 // carlights_headlight() fills this in.
 typedef struct {
 	float rows[4][4];     // scenehl.v.pica's hl[]: s*w, t*w, clip, w, world space
-	float planes[6][4];   // the textured frustum, inside >= 0, world space
+	float planes[6][4];   // the lit frustum, inside >= 0, world space; 4 near, 5 far
 	float corners[8][3];  // its corners: bit 0 x+, bit 1 y+, bit 2 the far end
 	u32   colour;       // HeadlightColor / 2 as a TEV constant (0xAABBGGRR)
 	C3D_Tex* beam;        // HEADLIGHTS, loaded as GPU_TEX_PROJECTION

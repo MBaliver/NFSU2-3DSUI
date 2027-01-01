@@ -274,10 +274,11 @@ static void evalPose(float m[12], const float* keys, u32 frames, float t, bool n
 
 // Whether any of the box's corners could be on screen: false when all eight
 // are outside one side plane, or behind the eye. `m`, if given, carries the
-// box from model space (row vectors) first.
+// box from model space (row vectors) first. `far` tests the far plane too, for
+// drawing: the GPU drops what is past it only after running its vertices.
 static bool boxInView(const C3D_Mtx* vp, const float lo[3], const float hi[3],
-		const float* m) {
-	u32 outAll = 0x1F;
+		const float* m, bool far) {
+	u32 outAll = far ? 0x3F : 0x1F;
 	for (int c = 0; c < 8; c++) {
 		float p[3] = { (c & 1) ? hi[0] : lo[0], (c & 2) ? hi[1] : lo[1],
 			(c & 4) ? hi[2] : lo[2] };
@@ -297,6 +298,7 @@ static bool boxInView(const C3D_Mtx* vp, const float lo[3], const float hi[3],
 		if (cl[1] < -cl[3]) o |= 4;
 		if (cl[1] > cl[3])  o |= 8;
 		if (cl[3] <= 0.0f)  o |= 16;
+		if (cl[2] > 0.05f)  o |= 32;
 		outAll &= o;
 		if (!outAll)
 			return true;
@@ -575,7 +577,7 @@ void worldanim_update(WorldAnims* a, const World* w, float dt) {
 		// shop NIS or its 10 s timeout forces it.
 		const bool zoned = a->zones && a->zones[i];
 		const bool pose = (in->flags & 0x2000) || (zoned && a->forcePose) ||
-			(!zoned && a->haveVp && boxInView(&a->vp, in->bbmin, in->bbmax, NULL));
+			(!zoned && a->haveVp && boxInView(&a->vp, in->bbmin, in->bbmax, NULL, false));
 		bool moved = false;
 		for (int e = 0; e < t->count; e++) {
 			const WaEntRec* r = &a->ents[t->first + e];
@@ -638,7 +640,7 @@ void worldanim_draw(WorldAnims* a, const World* w, const C3D_Mtx* vp, float ambi
 			if (cw > 35.0f && 35.0f * pixScale / cw < 2.0f)
 				continue;
 			const WaModelRec* mo = &a->models[r->model];
-			if (!boxInView(vp, mo->lo, mo->hi, m))
+			if (!boxInView(vp, mo->lo, mo->hi, m, true))
 				continue;
 			// D carries the model from where WANIM baked it (identity at the
 			// dummy translation) to the node: D = M^T T(-dummy), column form.

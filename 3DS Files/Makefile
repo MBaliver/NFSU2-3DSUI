@@ -82,7 +82,7 @@ APP_VERSION_MINOR	:= 0
 # Raise the version when the SMDH text or icon changes: the HOME Menu only takes the
 # new ones with a new version.
 # MINOR has 6 bits (0..63), MICRO 4 (0..15).
-APP_VERSION_MICRO	:= 8
+APP_VERSION_MICRO	:= 9
 
 # The HOME Menu banner (a spinning 3D logo, CGFX), its stereo sound and the
 # icon, made from the PC data by tools/make_banner.py (build_cia.ps1 runs it
