@@ -1196,6 +1196,11 @@ static void halve_rgba(u8* rgba, u16* w, u16* h) {
 
 bool texpack_decode_entry(const TexPackEntry* e, int maxDim, bool opaqueIfAlphaEmpty,
 		C3D_Tex* tex, Tex3DS_SubTexture* subtex) {
+	return texpack_decode_entry_painted(e, maxDim, opaqueIfAlphaEmpty, NULL, tex, subtex);
+}
+
+bool texpack_decode_entry_painted(const TexPackEntry* e, int maxDim, bool opaqueIfAlphaEmpty,
+		TexPaint paint, C3D_Tex* tex, Tex3DS_SubTexture* subtex) {
 	u8* rgba = decode_entry_rgba(e);
 	if (!rgba)
 		return false;
@@ -1217,6 +1222,8 @@ bool texpack_decode_entry(const TexPackEntry* e, int maxDim, bool opaqueIfAlphaE
 				rgba[i * 4 + 3] = 255;
 		}
 	}
+	if (paint)
+		paint(rgba, w, h);
 	// Halve until it fits, as long as both sides are even.
 	while (maxDim > 0 && ((int)w > maxDim || (int)h > maxDim) &&
 			(w & 1) == 0 && (h & 1) == 0 && w > 1 && h > 1)

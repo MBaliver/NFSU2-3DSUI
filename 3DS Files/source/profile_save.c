@@ -452,6 +452,7 @@ void profile_career_choose(NfsProfile* p, int slot, const unsigned int parts[PRO
 	c->cabinNeonFrame = parts[PROFILE_SLOT_CABIN_NEON_FRAME];
 	// A new car starts with default tunings.
 	memset(p->careerTuning[slot], PROFILE_TUNING_DEFAULT, sizeof(p->careerTuning[slot]));
+	p->careerPlate[slot][0] = '\0';
 	p->careerCarWrite[slot] |= PROFILE_CAREER_WRITE_FILLED |
 		(traded ? PROFILE_CAREER_WRITE_TRADED : 0);
 }
@@ -504,6 +505,7 @@ bool profile_tuned_add(NfsProfile* p, int slot, const unsigned int parts[PROFILE
 	memset(p->tunedInstalledParts[slot], 0, sizeof(p->tunedInstalledParts[slot]));
 	memset(p->tunedUpgradePath[slot], 0, sizeof(p->tunedUpgradePath[slot]));
 	memset(p->tunedTuning[slot], PROFILE_TUNING_DEFAULT, sizeof(p->tunedTuning[slot]));
+	p->tunedPlate[slot][0] = '\0';
 	p->tunedCarWrite[slot] |= PROFILE_CAREER_WRITE_FILLED;
 	return true;
 }
@@ -517,6 +519,7 @@ void profile_tuned_delete(NfsProfile* p, int slot) {
 	memset(p->tunedUpgradePath[slot], 0, sizeof(p->tunedUpgradePath[slot]));
 	// 100 on every slider, as in an unused record of a retail save.
 	memset(p->tunedTuning[slot], PROFILE_TUNING_DEFAULT, sizeof(p->tunedTuning[slot]));
+	p->tunedPlate[slot][0] = '\0';
 	p->tunedCarWrite[slot] |= PROFILE_CAREER_WRITE_FILLED;
 }
 
@@ -532,6 +535,7 @@ void profile_tuned_to_work(NfsProfile* p, int slot) {
 		sizeof(p->careerInstalledParts[w]));
 	memcpy(p->careerUpgradePath[w], p->tunedUpgradePath[slot], sizeof(p->careerUpgradePath[w]));
 	memcpy(p->careerTuning[w], p->tunedTuning[slot], sizeof(p->careerTuning[w]));
+	memcpy(p->careerPlate[w], p->tunedPlate[slot], sizeof(p->careerPlate[w]));
 	memset(p->careerOwnedParts[w], 0, sizeof(p->careerOwnedParts[w]));
 	memset(p->careerOwnedBrands[w], 0, sizeof(p->careerOwnedBrands[w]));
 	memset(p->careerVisualInv[w], 0, sizeof(p->careerVisualInv[w]));
@@ -550,6 +554,7 @@ void profile_preset_to_work(NfsProfile* p, const unsigned int parts[PROFILE_CAR_
 	memset(p->careerInstalledParts[w], 0, sizeof(p->careerInstalledParts[w]));
 	memset(p->careerUpgradePath[w], 0, sizeof(p->careerUpgradePath[w]));
 	memset(p->careerTuning[w], 0, sizeof(p->careerTuning[w]));
+	p->careerPlate[w][0] = '\0';
 	memset(p->careerOwnedParts[w], 0, sizeof(p->careerOwnedParts[w]));
 	memset(p->careerOwnedBrands[w], 0, sizeof(p->careerOwnedBrands[w]));
 	memset(p->careerVisualInv[w], 0, sizeof(p->careerVisualInv[w]));
@@ -566,6 +571,7 @@ void profile_work_to_tuned(NfsProfile* p, int slot) {
 		sizeof(p->tunedInstalledParts[slot]));
 	memcpy(p->tunedUpgradePath[slot], p->careerUpgradePath[w], sizeof(p->tunedUpgradePath[slot]));
 	memcpy(p->tunedTuning[slot], p->careerTuning[w], sizeof(p->tunedTuning[slot]));
+	memcpy(p->tunedPlate[slot], p->careerPlate[w], sizeof(p->tunedPlate[slot]));
 	p->tunedCar[slot].perf = p->careerCar[w].perf;
 	recordFromParts(&p->tunedCar[slot], p->tunedParts[slot]);
 }
@@ -583,6 +589,7 @@ static void defaultCareerCars(NfsProfile* p) {
 		memset(p->careerOwnedBrands[i], 0, sizeof(p->careerOwnedBrands[i]));
 		memset(p->careerUpgradePath[i], 0, sizeof(p->careerUpgradePath[i]));
 		memset(p->careerTuning[i], PROFILE_TUNING_DEFAULT, sizeof(p->careerTuning[i]));
+		p->careerPlate[i][0] = '\0';
 		p->careerPartsSpend[i] = 0;
 		memset(p->careerVisualInv[i], 0, sizeof(p->careerVisualInv[i]));
 		c->nameHash = profile_career_slot_hash(i);
@@ -831,9 +838,77 @@ static bool loadSaveFile(const char* path, NfsProfile* out) {
 	return true;
 }
 
+// The plates' file beside a save: a "career<slot>=TEXT" or "tuned<slot>=TEXT" line for each
+// car with a plate of its own.
+#define PLATES_EXT ".plates"
+#define PLATES_FILE_MAX ((PROFILE_NUM_CAREER_SLOTS + PROFILE_NUM_TUNED_SLOTS) * 24)
+
+static void loadPlates(const char* path, NfsProfile* p) {
+	memset(p->careerPlate, 0, sizeof(p->careerPlate));
+	memset(p->tunedPlate, 0, sizeof(p->tunedPlate));
+	char f2[PROFILE_PATH_MAX + 8], line[64];
+	snprintf(f2, sizeof(f2), "%s" PLATES_EXT, path);
+	FILE* f = fopen(f2, "r");
+	if (!f)
+		return;
+	int n = 0;
+	while (fgets(line, sizeof(line), f)) {
+		char* eq = strchr(line, '=');
+		if (!eq)
+			continue;
+		eq[1 + strcspn(eq + 1, "\r\n")] = '\0';
+		int slot = -1;
+		if (sscanf(line, "career%d=", &slot) == 1) {
+			if (slot >= 0 && slot < PROFILE_NUM_CAREER_SLOTS && p->careerCar[slot].hasRide)
+				plate_clean(eq + 1, p->careerPlate[slot]), n++;
+		} else if (sscanf(line, "tuned%d=", &slot) == 1) {
+			if (slot >= 0 && slot < PROFILE_NUM_TUNED_SLOTS && p->tunedCar[slot].nameHash)
+				plate_clean(eq + 1, p->tunedPlate[slot]), n++;
+		}
+	}
+	fclose(f);
+	pslogf("plates: %s -- %d car(s) with their own", f2, n);
+}
+
+// Writes the plates' file, only when what it holds has changed.
+static void savePlates(const NfsProfile* p) {
+	char text[PLATES_FILE_MAX], old[PLATES_FILE_MAX];
+	int n = 0;
+	text[0] = '\0';
+	for (int i = 0; i < PROFILE_NUM_CAREER_SLOTS; i++)
+		if (p->careerPlate[i][0])
+			n += snprintf(text + n, sizeof(text) - n, "career%d=%s\n", i, p->careerPlate[i]);
+	for (int i = 0; i < PROFILE_NUM_TUNED_SLOTS; i++)
+		if (p->tunedPlate[i][0])
+			n += snprintf(text + n, sizeof(text) - n, "tuned%d=%s\n", i, p->tunedPlate[i]);
+	char path[PROFILE_PATH_MAX + 8], tmp[PROFILE_PATH_MAX + 12];
+	snprintf(path, sizeof(path), "%s" PLATES_EXT, p->sourcePath);
+	FILE* f = fopen(path, "rb");
+	if (!f && !n)
+		return;
+	if (f) {
+		const size_t got = fread(old, 1, sizeof(old), f);
+		fclose(f);
+		if (got == (size_t)n && memcmp(old, text, got) == 0)
+			return;
+	}
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	f = fopen(tmp, "wb");
+	bool ok = f && fwrite(text, 1, (size_t)n, f) == (size_t)n;
+	if (f)
+		ok = fclose(f) == 0 && ok;
+	if (ok) {
+		remove(path);
+		ok = rename(tmp, path) == 0;
+	}
+	pslogf("plates: %s %s", path, ok ? "written" : "could NOT be written");
+}
+
 bool profile_load_file(const char* path, NfsProfile* out) {
-	if (loadSaveFile(path, out))
+	if (loadSaveFile(path, out)) {
+		loadPlates(path, out);
 		return true;
+	}
 	// A save cut short by a power loss still has its whole mirror beside it. The profile
 	// keeps the main file's path, so the next save repairs it (profile_save_career()).
 	char mirror[PROFILE_PATH_MAX + 8];
@@ -843,6 +918,7 @@ bool profile_load_file(const char* path, NfsProfile* out) {
 	pslogf("profile_load_file: %s failed its checks -- loaded its mirror instead", path);
 	strncpy(out->sourcePath, path, sizeof(out->sourcePath) - 1);
 	out->sourcePath[sizeof(out->sourcePath) - 1] = '\0';
+	loadPlates(path, out);
 	return true;
 }
 
@@ -1473,6 +1549,7 @@ bool profile_save_career(NfsProfile* p) {
 	pslogf("profile_save_career: wrote %s -- cash=$%u, %u state records, respawn %.1f,%.1f,%.1f",
 		p->sourcePath, p->cash, p->stateRecCount, p->respawnPos[0], p->respawnPos[1],
 		p->respawnPos[2]);
+	savePlates(p);
 	return true;
 }
 

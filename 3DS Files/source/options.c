@@ -285,7 +285,6 @@ static void buildAudio(const OptTarget* t, RowSink* sink) {
 
 // Gameplay (0x4B7310): the PC's seven rows, then the port's.
 static void buildGameplay(const OptTarget* t, RowSink* sink) {
-	(void)t;
 	addRow(sink, OPT_JUMP_CAMERA, LBL_JUMP_CAMERA, false, false);  // 0x791C00
 	addRow(sink, OPT_REARVIEW, LBL_REARVIEW, false, false);        // 0x791C48
 	addRow(sink, OPT_SPEEDO_UNITS, LBL_SPEEDO, false, false);      // 0x791C90
@@ -298,9 +297,11 @@ static void buildGameplay(const OptTarget* t, RowSink* sink) {
 	// (main.c carDamageUpdate()).
 	if (t->display)
 		addRow(sink, OPT_CAR_DAMAGE, LBL_CAR_DAMAGE, false, false);
-	// PORT: the port's own two, see OptGameplay.
+	// PORT: the port's own, see OptGameplay.
 	addTextRow(sink, OPT_GPS_COLOUR, "GPS Color", false);
 	addTextRow(sink, OPT_BOTTOM_SCREEN, "Bottom Screen", false);
+	if (t->canExtraRoads)
+		addTextRow(sink, OPT_EXTRA_ROADS, "Extra Roads", false);
 }
 
 // Player (0x4B7CD0), for the player being edited. The trailing address is each row's
@@ -584,6 +585,10 @@ void options_row_value(const OptTarget* t, OptKind kind, OptValue* out) {
 		out->text = g->bottom3ds ? "3DS" : "Classic";
 		break;
 
+	case OPT_EXTRA_ROADS: // PORT
+		out->valueHash = g->extraRoads ? VAL_ON : VAL_OFF;
+		break;
+
 	case OPT_SPEEDO_UNITS: // 0x49AEE0
 		out->valueHash = g->speedoUnits ? VAL_KMH : VAL_MPH;
 		break;
@@ -792,6 +797,10 @@ bool options_adjust(const OptTarget* t, OptKind kind, bool right) {
 		g->bottom3ds = g->bottom3ds ? 0 : 1;
 		break;
 
+	case OPT_EXTRA_ROADS: // PORT
+		g->extraRoads = g->extraRoads ? 0 : 1;
+		break;
+
 	case OPT_SPEEDO_UNITS: // 0x49AE80
 		g->speedoUnits = swap01(g->speedoUnits);
 		break;
@@ -931,6 +940,7 @@ OptAccept options_accept(const OptTarget* t, OptKind kind) {
 	case OPT_RESOLUTION:
 	case OPT_GPS_COLOUR:
 	case OPT_BOTTOM_SCREEN:
+	case OPT_EXTRA_ROADS:
 		options_adjust(t, kind, true);
 		return OPTACCEPT_CHANGED;
 	default:

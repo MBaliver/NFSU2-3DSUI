@@ -18,6 +18,7 @@
 #include <stddef.h>
 
 #include "options.h"
+#include "plate.h"
 
 // Some versions of libctru's frd.h have a typedef named Profile too. <3ds.h> is included
 // first so that one keeps its name; from here on `Profile` means NfsuProfile.
@@ -361,6 +362,11 @@ typedef struct {
 	// PROFILE_CAREER_WRITE_* bits per slot: resets the next save has to make in the
 	// record. Set when a car is bought or traded, cleared once saved.
 	unsigned char careerCarWrite[PROFILE_CAREER_ARRAYS];
+
+	// PORT: each car's own licence plate text, "" for the game's plate. The PC's save has
+	// no room for it, so it goes in a file of its own, <save>.plates.
+	char careerPlate[PROFILE_CAREER_ARRAYS][PLATE_TEXT_MAX + 1];
+	char tunedPlate[PROFILE_NUM_TUNED_SLOTS][PLATE_TEXT_MAX + 1];
 
 	// The event progress table. An event missing from it has not been done, and only
 	// state 1 counts as completed (GetStateRecord, Speed.elf 0x801238C0;

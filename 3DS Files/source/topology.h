@@ -52,6 +52,9 @@ void topo_set_log(void (*sink)(const char* msg));
 // Loads WORLD.NFST from `dirPath`, the directory world_open() was given.
 // Returns NULL when the file is missing or malformed, which is not fatal: the
 // caller falls back to colliding with the drawn geometry.
+// Where the next topo_open() reads the career gates from, for a set that has none of its
+// own. NULL or "" for none.
+void topo_set_gates_dir(const char* dirPath);
 Topology* topo_open(const char* dirPath);
 void      topo_close(Topology* t);
 

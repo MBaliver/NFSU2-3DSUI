@@ -538,6 +538,14 @@ typedef struct {
 } VisRegion;
 
 #define ANIM_KEPT 8
+// The city sections that hold career barriers, over all the stages.
+static const char* const kGateSections[] = {
+	"C4", "F22", "F30", "F31", "G24", "I24", "I26", "I37", "N36", "Q31", "Q38", "R9", "R13", "R30",
+};
+#define GATE_SECTIONS ((int)(sizeof(kGateSections) / sizeof(kGateSections[0])))
+#define GATE_TEXTURES 4   // they use two
+#define GATE_BATCHES  16  // the most one section may hold
+
 struct World {
 	char          dir[320];
 	int           count;
@@ -606,6 +614,17 @@ struct World {
 	// WORLD.NFSG, which hides every tagged batch.
 	Scenery*      scenery;
 	u8            sceneryOn[SCENERY_SET_BYTES];
+	// The career's barriers from another set, for a city whose own scenery has none
+	// (world_set_gates_dir()): one model per section that holds some.
+	char          gatesDir[320];
+	int           gatesStage;      // the career stage they were read for, -1 for none
+	int           gateCount;
+	struct {
+		Model3D* model;
+		float    lo[3], hi[3];
+	}             gates[GATE_SECTIONS];
+	C3D_Tex       gateTex[GATE_TEXTURES];
+	C3D_Tex*      gateTexPtr[GATE_TEXTURES];   // the slots that loaded, else NULL
 	bool          backwards;   // the race runs in reverse: its barriers mirrored
 
 	Loader        ld;
@@ -2016,6 +2035,233 @@ static void releaseSectionTextures(World* w, WorldSection* s) {
 	s->texSlots = NULL;
 }
 
+// ------------------------------------------------------------- career barriers
+//
+// With the Extra Roads option the city's roads and scenery come from a race set, which
+// has no career barriers. They are read from the city's own set instead: only the
+// batches tagged with the stage's group, made into small models world_draw() adds.
+
+static char s_gatesDir[320];
+
+void world_set_gates_dir(const char* dirPath) {
+	snprintf(s_gatesDir, sizeof(s_gatesDir), "%s", dirPath ? dirPath : "");
+	topo_set_gates_dir(dirPath);
+}
+
+static void gatesFree(World* w) {
+	for (int i = 0; i < w->gateCount; i++)
+		model3d_free(w->gates[i].model);
+	w->gateCount = 0;
+	for (int i = 0; i < GATE_TEXTURES; i++) {
+		if (w->gateTexPtr[i])
+			C3D_TexDelete(&w->gateTex[i]);
+		w->gateTexPtr[i] = NULL;
+	}
+}
+
+// Reads `n` bytes at `off`, decoding them to `raw` bytes. NULL on any problem.
+static u8* gatePiece(FILE* f, u8 codec, u32 off, u32 n, u32 raw) {
+	u8* c = (u8*)malloc(n ? n : 1);
+	u8* r = (u8*)malloc(raw ? raw : 1);
+	const bool ok = c && r && fseek(f, (long)off, SEEK_SET) == 0 && fread(c, 1, n, f) == n &&
+		arcDecode(codec, c, n, r, raw);
+	free(c);
+	if (!ok) {
+		free(r);
+		r = NULL;
+	}
+	return r;
+}
+
+static u16 rd16(const u8* p, u32 off) {
+	return (u16)(p[off] | (p[off + 1] << 8));
+}
+
+// Loads texture `hash` from the archive `f` into slot `k`. `a` is the archive's header.
+static bool gateTexture(World* w, FILE* f, const u8* a, u32 hash, int k) {
+	const u32 n = rd32(a, 0x0c);
+	u8* recs = (u8*)malloc((size_t)n * BANK_REC);
+	bool ok = recs && fseek(f, (long)(rd32(a, 0x1c) + BANK_HDR), SEEK_SET) == 0 &&
+		fread(recs, BANK_REC, n, f) == n;
+	u32 i = 0;
+	while (ok && i < n && rd32(recs, i * BANK_REC) != hash)
+		i++;
+	ok = ok && i < n;
+	u8 r[BANK_REC], e[ARC_TEX];
+	if (ok)
+		memcpy(r, recs + i * BANK_REC, BANK_REC);
+	free(recs);
+	if (!ok || fseek(f, (long)(rd32(a, 0x18) + i * ARC_TEX), SEEK_SET) != 0 ||
+	    fread(e, 1, ARC_TEX, f) != ARC_TEX)
+		return false;
+	const u32 bytes = rd32(r, 0x10);
+	C3D_TexInitParams p = { rd16(r, 4), rd16(r, 6), (u8)rd16(r, 0x14), bankGpuFmt(rd16(r, 8)),
+		GPU_TEX_2D, false };
+	C3D_Tex* t = &w->gateTex[k];
+	if (!C3D_TexInitWithParams(t, NULL, p))
+		return false;
+	u32 room = 0;
+	C3D_TexGetImagePtr(t, t->data, -1, &room);
+	if (bytes > room || rd32(e, 8) != bytes || !arcReadTexture(f, e[0x0c], rd32(e, 0), rd32(e, 4),
+			bytes, 0, t->data, bytes)) {
+		C3D_TexDelete(t);
+		return false;
+	}
+	C3D_TexFlush(t);
+	C3D_TexSetFilter(t, s_texFilter, s_texFilter);
+	if (p.maxLevel)
+		C3D_TexSetFilterMipmap(t, GPU_LINEAR);
+	C3D_TexSetWrap(t, GPU_REPEAT, GPU_REPEAT);
+	w->gateTexPtr[k] = t;
+	return true;
+}
+
+// Makes one section's barriers into a model. `e` is the section's entry in the archive,
+// `hashes` the textures found so far.
+static void gateSection(World* w, FILE* f, const u8* e, const Scenery* sc, const char* group,
+		u32 hashes[GATE_TEXTURES]) {
+	u32 comp[3], raw[3], off[3], at = rd32(e, 0);
+	for (int k = 0; k < 3; k++) {
+		comp[k] = rd32(e, 0x10 + k * 4);
+		raw[k] = rd32(e, 0x20 + k * 4);
+		off[k] = at;
+		at += comp[k];
+	}
+	const u8 codec = e[0x0c];
+	u8* t = at > rd32(e, 0) && e[0x0d] == 4 && raw[0] >= MODEL3D_HDR_BYTES
+		? gatePiece(f, codec, off[0], comp[0], raw[0]) : NULL;
+	if (!t)
+		return;
+	const u32 nTex = rd32(t, 8), nBatch = rd32(t, 0x0c);
+	struct { u32 first, count; int tex; } b[GATE_BATCHES];
+	int nb = 0;
+	u32 total = 0;
+	if (MODEL3D_HDR_BYTES + (u64)(nTex + nBatch) * 16 <= raw[0])
+		for (u32 i = 0; i < nBatch && nb < GATE_BATCHES; i++) {
+			const u8* r = t + MODEL3D_HDR_BYTES + (nTex + i) * 16;
+			const u32 tex = rd32(r, 8);
+			if (!scenery_set_has(sc, (rd32(r, 12) >> 16) & 0xFFFu, group) || tex >= nTex)
+				continue;
+			const u32 hash = rd32(t, MODEL3D_HDR_BYTES + tex * 16);
+			int k = 0;
+			while (k < GATE_TEXTURES && hashes[k] && hashes[k] != hash)
+				k++;
+			if (k == GATE_TEXTURES)
+				continue;
+			hashes[k] = hash;
+			b[nb].first = rd32(r, 0);
+			b[nb].count = rd32(r, 4);
+			b[nb].tex = k;
+			total += b[nb++].count;
+		}
+	u16* idx = nb ? (u16*)gatePiece(f, codec, off[2], comp[2], raw[2]) : NULL;
+	float* verts = idx ? (float*)gatePiece(f, codec, off[1], comp[1], raw[1]) : NULL;
+	// A .nfsc of its own: the header, the textures, the batches, then a vertex for every
+	// index, which costs nothing at this size.
+	const u32 oBatch = MODEL3D_HDR_BYTES + GATE_TEXTURES * 16, oVert = oBatch + (u32)nb * 16;
+	const u32 oIdx = oVert + total * MODEL3D_VERTEX_BYTES;
+	const u32 size = (oIdx + total * 2 + 3u) & ~3u;
+	u8* m = verts && total <= 0xFFFF && w->gateCount < GATE_SECTIONS ? (u8*)calloc(1, size) : NULL;
+	if (m) {
+		memcpy(m, t, MODEL3D_HDR_BYTES);
+		u32* h = (u32*)m;
+		h[2] = GATE_TEXTURES;
+		h[3] = (u32)nb;
+		h[4] = h[5] = total;
+		h[12] = size;    // no textures of its own, one level of detail
+		h[13] = h[15] = 0;
+		float* lo = w->gates[w->gateCount].lo;
+		float* hi = w->gates[w->gateCount].hi;
+		for (int k = 0; k < 3; k++) {
+			lo[k] = 1e9f;
+			hi[k] = -1e9f;
+		}
+		u32 n = 0;
+		bool ok = true;
+		for (int i = 0; i < nb; i++) {
+			u32* d = (u32*)(m + oBatch + (u32)i * 16);
+			d[0] = n;
+			d[1] = b[i].count;
+			d[2] = (u32)b[i].tex;
+			for (u32 j = 0; j < b[i].count && ok; j++, n++) {
+				const u32 at2 = b[i].first + j;
+				ok = at2 < raw[2] / 2 && idx[at2] < raw[1] / MODEL3D_VERTEX_BYTES;
+				if (!ok)
+					break;
+				const float* v = verts + (u32)idx[at2] * (MODEL3D_VERTEX_BYTES / 4);
+				memcpy(m + oVert + n * MODEL3D_VERTEX_BYTES, v, MODEL3D_VERTEX_BYTES);
+				((u16*)(m + oIdx))[n] = (u16)n;
+				for (int k = 0; k < 3; k++) {
+					lo[k] = fminf(lo[k], v[k]);
+					hi[k] = fmaxf(hi[k], v[k]);
+				}
+			}
+		}
+		// The material words come with the texture entries.
+		for (u32 i = 0; i < nTex; i++)
+			for (int k = 0; k < GATE_TEXTURES; k++)
+				if (hashes[k] && rd32(t, MODEL3D_HDR_BYTES + i * 16) == hashes[k])
+					memcpy(m + MODEL3D_HDR_BYTES + k * 16, t + MODEL3D_HDR_BYTES + i * 16, 16);
+		memcpy(m + 0x18, lo, 12);
+		memcpy(m + 0x24, hi, 12);
+		Model3D* model = ok ? model3d_from_memory(m, size) : NULL;
+		if (model) {
+			model3d_set_textures(model, w->gateTexPtr);
+			w->gates[w->gateCount++].model = model;
+		}
+	}
+	free(m);
+	free(verts);
+	free(idx);
+	free(t);
+}
+
+// Reads the barriers of career stage `stage`, -1 for none. Part of world_set_groups().
+static void gatesLoad(World* w, int stage) {
+	if (!w->gatesDir[0] || stage == w->gatesStage)
+		return;
+	const u64 t0 = svcGetSystemTick();
+	gatesFree(w);
+	w->gatesStage = stage;
+	if (stage < 0)
+		return;
+	char path[400], group[32];
+	snprintf(group, sizeof(group), "BARRIERS_CAREER%d", stage);
+	Scenery* sc = scenery_open(w->gatesDir);
+	snprintf(path, sizeof(path), "%s/%s", w->gatesDir, WORLD_INDEX);
+	FILE* fx = fopen(path, "rb");
+	snprintf(path, sizeof(path), "%s/%s", w->gatesDir, WORLD_ARCHIVE);
+	FILE* f = fopen(path, "rb");
+	u8 x[WORLD_HDR], a[ARC_HDR];
+	u32 hashes[GATE_TEXTURES] = { 0 };
+	if (sc && fx && f && fread(x, 1, WORLD_HDR, fx) == WORLD_HDR && rd32(x, 0) == WORLD_MAGIC &&
+	    fread(a, 1, ARC_HDR, f) == ARC_HDR && rd32(a, 0) == ARC_MAGIC &&
+	    rd32(a, 4) == ARC_VERSION && rd32(a, 8) == rd32(x, 8) && rd32(a, 0x0c) <= BANK_MAX_TEX) {
+		const u32 n = rd32(x, 8);
+		for (u32 i = 0; i < n; i++) {
+			u8 r[WORLD_REC], e[ARC_SEC];
+			if (fread(r, 1, WORLD_REC, fx) != WORLD_REC)
+				break;
+			bool holds = false;
+			for (int k = 0; k < GATE_SECTIONS; k++)
+				holds |= strncmp((const char*)r, kGateSections[k], WORLD_NAME_LEN) == 0;
+			if (holds && fseek(f, (long)(rd32(a, 0x14) + i * ARC_SEC), SEEK_SET) == 0 &&
+			    fread(e, 1, ARC_SEC, f) == ARC_SEC && rd32(e, 0))
+				gateSection(w, f, e, sc, group, hashes);
+		}
+		for (int k = 0; k < GATE_TEXTURES; k++)
+			if (hashes[k] && !gateTexture(w, f, a, hashes[k], k))
+				wlog("world: career barrier texture %08x did not load", (unsigned)hashes[k]);
+	}
+	if (fx)
+		fclose(fx);
+	if (f)
+		fclose(f);
+	scenery_close(sc);
+	wlog("world: %s in %d section(s), read in %.0f ms from %s", group, w->gateCount,
+		(double)(svcGetSystemTick() - t0) * 1000.0 / (double)SYSCLOCK_ARM11, w->gatesDir);
+}
+
 static int sectionNumber(const char* name);
 #define VIS_MAX_NUMBER    2700u   /* letters A..Z, n < 100 */
 
@@ -2067,6 +2313,8 @@ World* world_open(const char* dirPath) {
 		return NULL;
 	}
 	snprintf(w->dir, sizeof(w->dir), "%s", dirPath);
+	snprintf(w->gatesDir, sizeof(w->gatesDir), "%s", s_gatesDir);
+	w->gatesStage = -1;
 	w->count  = (int)n;
 	// "No drivable section yet", which world_draw() reads as "draw everything
 	// resident". calloc's 0 would be a real index.
@@ -2164,6 +2412,7 @@ void world_close(World* w) {
 		releaseSectionTextures(w, &w->secs[i]);
 		model3d_free(w->secs[i].model);
 	}
+	gatesFree(w);
 	bankClose(w);
 	arcClose(w);
 	if (arena_active()) {
@@ -2267,6 +2516,7 @@ void world_set_groups(World* w, int trackId, int careerStage,
 	topo_set_groups(w->topo, trackId, careerStage);
 	scenery_set_groups(w->scenery, trackId, careerStage, hasCareerCar, reverse,
 		w->sceneryOn);
+	gatesLoad(w, careerStage);
 	// Mirror the barriers' arrow panels for a reversed race, as retail's
 	// ReflipAllSceneryOnBackwardsTrack; a section still loading is turned as it is
 	// handed over.
@@ -4295,6 +4545,16 @@ void world_draw(const World* w, const C3D_Mtx* vp, const float pos[3],
 			if (ph != MODEL3D_PHASE_OPAQUE)
 				continue;
 			drawn++;
+		}
+		for (int i = 0; i < w->gateCount; i++) {
+			const float* lo = w->gates[i].lo;
+			const float* hi = w->gates[i].hi;
+			const float dx = fmaxf(fmaxf(lo[0] - pos[0], pos[0] - hi[0]), 0.0f);
+			const float dy = fmaxf(fmaxf(lo[1] - pos[1], pos[1] - hi[1]), 0.0f);
+			if (dx * dx + dy * dy <= DRAW_RADIUS * DRAW_RADIUS && !aabbOutside(&fr, lo, hi) &&
+			    (ph == MODEL3D_PHASE_OPAQUE || model3d_has_blended(w->gates[i].model)))
+				model3d_draw_scene_lod_phase(w->gates[i].model, vp, ambient, gain, invGamma,
+					false, ph);
 		}
 	}
 	model3d_beam_flush(vp);   // no-op when the blended phase flushed it

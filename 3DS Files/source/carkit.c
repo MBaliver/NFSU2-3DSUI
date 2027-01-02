@@ -9,6 +9,7 @@
 
 _Static_assert(CARKIT_DAMAGE_ITEMS == CARDAMAGE_ITEMS, "carkit.h and cardamage.h disagree");
 #include "lightmat.h"
+#include "plate.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -1938,6 +1939,14 @@ static s32 batch_tex(Asm* a, const Inst* in, u32 slot, TexRef* refs, int* nRefs)
 	return th ? tex_ref(refs, nRefs, in->kit, th) : -1;
 }
 
+// The plate's picture, LICENSE_PLATE, and the text to put on it.
+#define PLATE_TEX 0x029A22F7u
+static char s_plate[PLATE_TEXT_MAX + 1];
+
+void carkit_plate(const char* text) {
+	plate_clean(text, s_plate);
+}
+
 // What carries a normal through `m` (its upper 3x3 A, row vectors): the
 // inverse transpose of A, up to a positive scale the caller normalises away.
 // That is A itself for every rotation and mirror an instance uses, but not
@@ -2229,6 +2238,12 @@ static u8* build_blob(Asm* a, size_t* outSize, CarKitInfo* info) {
 		const Kit* k = refs[t].kit;
 		const u8* e = k->tab + refs[t].entry * NFSK_TEX;
 		const u32 sz = kit_tex_size(k, refs[t].entry);
+		if (refs[t].hash == PLATE_TEX && s_plate[0]) {
+			u16 wh[2];
+			memcpy(wh, e + 4, 4);
+			if (!plate_paint(blob + oTexBlob + tOff, sz, wh[0], wh[1], s_plate))
+				alog(a, "carkit: the plate's picture is not the expected one -- left as it is");
+		}
 		u8* o = blob + oTex + t * 16;
 		memcpy(o, e, 12);               // hash, w, h, fmt, mat
 		wr32(o + 12, tOff);

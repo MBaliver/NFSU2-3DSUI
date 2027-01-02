@@ -26,6 +26,9 @@ void world_set_log(void (*sink)(const char* msg));
 // archive was built from another index; world_open_error() then says which, in a line
 // that fits on the screen. No section is loaded until the first world_update().
 World* world_open(const char* dirPath);
+// The set the next world_open() takes the career's barriers from, solid and drawn, when
+// its own set has none. NULL or "" for none.
+void world_set_gates_dir(const char* dirPath);
 void   world_close(World* w);
 const char* world_open_error(void);   // "" after an open that worked
 

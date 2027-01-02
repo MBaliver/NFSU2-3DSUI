@@ -41,7 +41,9 @@ typedef struct {
 	// a compass and the GPS bar in free roam; in a race, stats on the left and the map
 	// on the right). Also in the padding, so an older save reads as Classic.
 	u8 bottom3ds;
-	u8 pad[1];
+	// +0x7 PORT: Extra Roads, non-zero = free roam's closed tunnel and street are open.
+	// The padding's last byte; an older save reads as Off.
+	u8 extraRoads;
 	float jumpCam;    // +0x8  Jump Camera, 0 = Off
 	float f0C;
 } OptGameplay;
@@ -237,6 +239,9 @@ typedef enum {
 	OPT_GPS_COLOUR,
 	// PORT: Bottom Screen, Classic / 3DS, on the Gameplay page.
 	OPT_BOTTOM_SCREEN,
+	// PORT: Extra Roads, on the main menu's Gameplay page only, as the city has to be
+	// loaded again for it.
+	OPT_EXTRA_ROADS,
 	// PORT: the Controls page: one row per rebindable action in controls.h's order, then
 	// Default Settings and Delete All Controls.
 	OPT_BIND_FIRST,
@@ -277,6 +282,7 @@ typedef struct {
 	int ctx;    // the frontend context [0x850078], see cardb.h's CARDB_CTX_*
 	int player; // [0x836364], the player the Player page edits
 	DisplaySettings* display; // may be NULL, which leaves the display rows out
+	bool canExtraRoads;       // build the Extra Roads row
 } OptTarget;
 
 // PORT: the Debug Menu's rows. main.c owns the values; options.c only lays them out as a

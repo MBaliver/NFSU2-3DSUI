@@ -2,6 +2,7 @@
 // and the other cars drive on. gps.h explains the four retail objects this ports. The
 // constants are Speed.elf floats; their addresses are given where each is used.
 #include "gps.h"
+#include "openroads.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -493,6 +494,237 @@ void gps_race_unload(void) {
 	if (gn == &g_net[GPS_NET_RACE])
 		gn = &g_net[GPS_NET_FREEROAM];
 	netFree(&g_net[GPS_NET_RACE]);
+}
+
+// ---------------------------------------------------------------------------
+// The closed tunnel and street
+// ---------------------------------------------------------------------------
+//
+// With the Extra Roads option on, the free-roam network gains the four roads of openroads.h. The
+// game's file still holds the street's two stubs and most of their signposts, switched
+// off, so those are turned back on; the tunnel's junctions are new.
+
+#define SIGN_LOW_MASK  0xFFFFu    // the four type nibbles: player, traffic, and originals
+#define SIGN_BACKWARD  0x40000u   // bit 18: for cars going against the route
+#define SIGN_FLIP      0x800000u  // bit 23: they drive the new road the other way
+#define SIGN_CORNER    0x4000000u // bit 26
+#define SIGN_MUST      0x2222u    // everyone takes it
+#define SIGN_FREE      0x4444u    // everyone may
+#define SIGN_NO_TRAFFIC 0x7474u   // the player may, traffic does not
+#define POINT_POSTED   0x1E040800u // every kind of driver, both ways
+#define POINT_ALWAYS   0x1000u     // bit 12, set on every point of the file
+#define OPEN_ROUTE_BITS 0x7FE141u  // what the file gives an ordinary city road
+
+typedef struct { s16 route, point; } RoadRef;
+typedef struct { RoadRef from, to; u32 bits; } RoadSign;
+
+#define T_SOUTH 1220
+#define T_NORTH 1221
+#define T_ROAD  1222
+#define STREET  1223
+
+static const RoadSign kNewSigns[] = {
+	// Freeway 585 southbound into the tunnel, and out at its south end.
+	{ { 585, 7 }, { T_SOUTH, 1 }, SIGN_FREE },
+	{ { T_SOUTH, 1 }, { 585, 7 }, SIGN_MUST | SIGN_BACKWARD },
+	{ { T_SOUTH, 25 }, { T_ROAD, 1 }, SIGN_MUST },
+	// The northbound side, from the south end to freeway 584.
+	{ { T_ROAD, 1 }, { T_NORTH, 1 }, SIGN_MUST | SIGN_BACKWARD | SIGN_FLIP },
+	{ { T_NORTH, 1 }, { T_ROAD, 1 }, SIGN_MUST | SIGN_BACKWARD | SIGN_FLIP },
+	{ { T_NORTH, 26 }, { 584, 3 }, SIGN_MUST },
+	{ { 584, 3 }, { T_NORTH, 26 }, SIGN_NO_TRAFFIC | SIGN_BACKWARD },
+	// The south end runs straight on into 487.
+	{ { T_ROAD, 12 }, { 487, 3 }, SIGN_MUST },
+	{ { 487, 3 }, { T_ROAD, 12 }, SIGN_FREE | SIGN_BACKWARD },
+	// Turns between it and cross road 723. Traffic only turns right.
+	{ { T_ROAD, 8 }, { 723, 3 }, SIGN_FREE | SIGN_FLIP | SIGN_CORNER },
+	{ { T_ROAD, 8 }, { 723, 5 }, SIGN_NO_TRAFFIC | SIGN_CORNER },
+	{ { 723, 3 }, { T_ROAD, 8 }, SIGN_NO_TRAFFIC | SIGN_FLIP | SIGN_CORNER },
+	{ { 723, 5 }, { T_ROAD, 8 }, SIGN_FREE | SIGN_BACKWARD | SIGN_CORNER },
+	// The street joins the stub roads at its ends.
+	{ { 455, 13 }, { STREET, 1 }, SIGN_MUST },
+	{ { STREET, 1 }, { 455, 13 }, SIGN_MUST | SIGN_BACKWARD },
+	{ { STREET, 29 }, { 446, 0 }, SIGN_MUST },
+	{ { 446, 0 }, { STREET, 29 }, SIGN_MUST | SIGN_BACKWARD },
+};
+
+// The file's own signposts at the street's two crossings. Those that made every car turn
+// off become a choice, and those into the stubs are usable again.
+static const struct { RoadRef from, to; u32 type; } kOldSigns[] = {
+	{ { 455, 10 }, { 432, 23 }, SIGN_FREE },
+	{ { 432, 23 }, { 455, 12 }, SIGN_FREE },
+	{ { 432, 25 }, { 455, 12 }, SIGN_NO_TRAFFIC },
+	{ { 446, 3 }, { 477, 6 }, SIGN_FREE },
+	{ { 477, 6 }, { 446, 1 }, SIGN_FREE },
+	{ { 477, 8 }, { 446, 1 }, SIGN_NO_TRAFFIC },
+};
+
+// Crossings where the second road gives way to the first.
+static const RoadRef kNewInters[][2] = {
+	{ { 723, 4 }, { T_ROAD, 9 } },
+	{ { 477, 7 }, { 446, 2 } },
+	{ { 432, 24 }, { 455, 11 } },
+};
+
+// The stubs' ends, which the file marks as closed to everyone.
+static const struct { s16 route, first, last; } kStubs[] = { { 455, 11, 13 }, { 446, 0, 2 } };
+
+#define COUNT_OF(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+static int roadPoint(RoadRef a) {
+	const int r = gn->byNum[a.route];
+	return r >= 0 && a.point < gn->routes[r].count ? gn->routes[r].first + a.point : -1;
+}
+
+static int roadSignAt(RoadRef from, RoadRef to) {
+	const int p = roadPoint(from), q = roadPoint(to);
+	for (int i = 0; p >= 0 && q >= 0 && i < ptNumSigns(p); i++)
+		if (gn->signs[ptSign(p, i)].to == q)
+			return ptSign(p, i);
+	return -1;
+}
+
+// Whether the loaded file is laid out as the tables expect, before anything is changed.
+static bool openRoadsFit(void) {
+	for (int i = 0; i < OPEN_ROAD_COUNT; i++)
+		if (gn->byNum[open_road(i)->num] >= 0)
+			return false;
+	for (int i = 0; i < COUNT_OF(kOldSigns); i++)
+		if (roadSignAt(kOldSigns[i].from, kOldSigns[i].to) < 0)
+			return false;
+	for (int i = 0; i < COUNT_OF(kNewSigns); i++) {
+		const RoadRef* e[2] = { &kNewSigns[i].from, &kNewSigns[i].to };
+		for (int k = 0; k < 2; k++)
+			if (e[k]->route < T_SOUTH && roadPoint(*e[k]) < 0)
+				return false;
+	}
+	for (int i = 0; i < COUNT_OF(kNewInters); i++)
+		if (roadPoint(kNewInters[i][0]) < 0 || (kNewInters[i][1].route < T_SOUTH && roadPoint(kNewInters[i][1]) < 0))
+			return false;
+	return gn->nInters + COUNT_OF(kNewInters) < GPS_INTER_NONE;
+}
+
+// Adds one road's points and route record. Room is already there.
+static void openRoadAdd(const OpenRoad* o) {
+	GpsRoute* rt = &gn->routes[gn->nRoutes];
+	memset(rt, 0, sizeof(*rt));
+	rt->first = gn->nPts;
+	rt->count = o->count;
+	rt->bbMin[0] = rt->bbMin[1] = 1e9f;
+	rt->bbMax[0] = rt->bbMax[1] = -1e9f;
+	rt->bits = OPEN_ROUTE_BITS;
+	rt->line[0] = rt->line[1] = 1;
+	const int in = GPS_LINE_TRAFFIC_FWD + 1, out = in + 1; // the lanes city roads use
+	for (int side = 0; side < (o->oneWay ? 1 : 2); side++)
+		rt->line[in + side * GPS_LANES_PER_SIDE] = rt->line[out + side * GPS_LANES_PER_SIDE] = 1;
+	for (int i = 0; i < o->count; i++) {
+		const OpenRoadPt* a = &o->pts[i];
+		// The last point keeps the direction of the stretch that reached it.
+		const int j = i + 1 < o->count ? i : i - 1;
+		const float dx = o->pts[j + 1].x - o->pts[j].x, dy = o->pts[j + 1].y - o->pts[j].y;
+		const float len = sqrtf(dx * dx + dy * dy);
+		GpsPoint* p = &gn->pts[gn->nPts];
+		memset(p, 0, sizeof(*p));
+		p->x = a->x;
+		p->y = a->y;
+		p->z8 = (s16)lrintf(a->z * 8.0f);
+		p->bits = (u32)o->num | POINT_ALWAYS | ((u32)GPS_INTER_NONE << 19);
+		if (i > 0 && i < o->count - 1)
+			p->bits |= POINT_POSTED;
+		p->len = (u16)((i + 1 < o->count ? len : 5.0f) * 256.0f);
+		p->halfL = p->halfR = (u16)(a->half * 256.0f);
+		p->fx = (s16)(dx / len * 32767.0f);
+		p->fy = (s16)(dy / len * 32767.0f);
+		p->sign[0] = p->sign[1] = 0xFFFF;
+		p->slope = (s8)lrintf((o->pts[j + 1].z - o->pts[j].z) / len * 128.0f);
+		for (int k = 0; k < GPS_LINES; k++) {
+			p->line[k] = k < 2 ? 0 : -1;
+			p->speed[k] = k < 2 ? 100 : 6;
+			if (k >= 2 && rt->line[k]) {
+				const bool inner = (k - GPS_LINE_TRAFFIC_FWD) % GPS_LANES_PER_SIDE == 1;
+				p->line[k] = (s8)lrintf((inner ? a->in : a->out) / a->half * 128.0f);
+				p->speed[k] = o->speed;
+			}
+		}
+		rt->bbMin[0] = fminf(rt->bbMin[0], a->x - a->half);
+		rt->bbMin[1] = fminf(rt->bbMin[1], a->y - a->half);
+		rt->bbMax[0] = fmaxf(rt->bbMax[0], a->x + a->half);
+		rt->bbMax[1] = fmaxf(rt->bbMax[1], a->y + a->half);
+		gn->ptRoute[gn->nPts++] = (s16)gn->nRoutes;
+	}
+	gn->byNum[o->num] = (s16)gn->nRoutes++;
+}
+
+// Grows an array of `n` by `more`; false leaves it as it was.
+static bool growBy(void* array, size_t size, int n, int more) {
+	void** a = (void**)array;
+	void* g = realloc(*a, size * (size_t)(n + more));
+	if (!g)
+		return false;
+	*a = g;
+	return true;
+}
+
+static bool openRoadsGraft(void) {
+	int pts = 0;
+	for (int i = 0; i < OPEN_ROAD_COUNT; i++)
+		pts += open_road(i)->count;
+	if (!openRoadsFit() ||
+		!growBy(&gn->pts, sizeof(*gn->pts), gn->nPts, pts) ||
+		!growBy(&gn->ptRoute, sizeof(*gn->ptRoute), gn->nPts, pts) ||
+		!growBy(&gn->routes, sizeof(*gn->routes), gn->nRoutes, OPEN_ROAD_COUNT) ||
+		!growBy(&gn->signs, sizeof(*gn->signs), gn->nSigns, COUNT_OF(kNewSigns)) ||
+		!growBy(&gn->inters, sizeof(*gn->inters), gn->nInters, COUNT_OF(kNewInters)))
+		return false;
+	for (int i = 0; i < OPEN_ROAD_COUNT; i++)
+		openRoadAdd(open_road(i));
+	for (int i = 0; i < COUNT_OF(kStubs); i++)
+		for (int k = kStubs[i].first; k <= kStubs[i].last; k++)
+			gn->pts[roadPoint((RoadRef){ kStubs[i].route, (s16)k })].bits |= POINT_POSTED;
+	for (int i = 0; i < COUNT_OF(kOldSigns); i++) {
+		u32* b = &gn->signs[roadSignAt(kOldSigns[i].from, kOldSigns[i].to)].bits;
+		*b = (*b & ~SIGN_LOW_MASK) | kOldSigns[i].type;
+	}
+	for (int i = 0; i < COUNT_OF(kNewSigns); i++) {
+		const RoadSign* n = &kNewSigns[i];
+		const int from = roadPoint(n->from), to = roadPoint(n->to);
+		GpsPoint* p = &gn->pts[from];
+		// A stub's end carries a switched-off signpost to itself: the new one replaces it.
+		int slot = ptNumSigns(from);
+		for (int k = 0; k < slot; k++)
+			if (gn->signs[p->sign[k]].to == from)
+				slot = k;
+		if (slot >= 2)
+			continue;
+		gn->signs[gn->nSigns] = (GpsSign){ n->bits, to, from, n->from.route, n->to.route };
+		p->sign[slot] = (u16)gn->nSigns++;
+	}
+	for (int i = 0; i < COUNT_OF(kNewInters); i++) {
+		GpsInter* in = &gn->inters[gn->nInters];
+		in->type = 1;
+		in->relevant = true;
+		for (int k = 0; k < 2; k++) {
+			in->route[k] = gn->byNum[kNewInters[i][k].route];
+			in->point[k] = roadPoint(kNewInters[i][k]);
+			u32* b = &gn->pts[in->point[k]].bits;
+			*b = (*b & ~((u32)GPS_INTER_NONE << 19)) | ((u32)gn->nInters << 19);
+		}
+		gn->nInters++;
+	}
+	return true;
+}
+
+bool gps_add_open_roads(void (*log)(const char* msg)) {
+	GpsNet* const keep = gn;
+	gn = &g_net[GPS_NET_FREEROAM];
+	// The barrier pass's saved bits would be for the smaller network.
+	const bool ok = gn->loaded && !gn->bakPtBits && openRoadsGraft();
+	char line[120];
+	snprintf(line, sizeof(line), "gps: extra roads %s, %d routes, %d points, %d signposts",
+		ok ? "added" : "NOT added", gn->nRoutes, gn->nPts, gn->nSigns);
+	gpsLog(log, line);
+	gn = keep;
+	return ok;
 }
 
 // ---------------------------------------------------------------------------

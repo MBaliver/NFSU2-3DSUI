@@ -50,6 +50,7 @@
 #include "texpack.h"
 #include "conduit_bcfnt.h"
 #include "helvetica_bcfnt.h"
+#include "plate.h"
 #include "profile_save.h"
 #include "savebg.h"
 #include "race.h"
@@ -933,6 +934,7 @@ typedef struct {
 	bool  dbgSponsorAsk;     // the stage's chosen sponsor cleared on world entry
 	bool  dbgStage0;         // the Stage 0 prologue runs on every world entry
 	bool  dbgRadarStage0;    // careerShopOnRadar's stage-0 arm on any save
+	bool  dbgExtraRoads;     // DbgExtraRoads: as if the Extra Roads option were on
 	int   dbgBarrierStage;   // DbgBarrierStage: the career stage the GPS's barriers use, -1 off
 	bool  dbgCareerNis;      // the career-start NIS on every career world entry
 	bool  dbgNoAiLine;      // the field drives the race route, not a TrackRoute
@@ -1387,6 +1389,8 @@ static bool loadConfig(int argc, char** argv, Config* out) {
 			out->dbgSponsorAsk = atoi(val) != 0;
 		} else if (strcmp(key, "DbgBarrierStage") == 0) {
 			out->dbgBarrierStage = atoi(val);
+		} else if (strcmp(key, "DbgExtraRoads") == 0) {
+			out->dbgExtraRoads = atoi(val) != 0;
 		} else if (strcmp(key, "DbgStage0") == 0) {
 			out->dbgStage0 = atoi(val) != 0;
 		} else if (strcmp(key, "DbgRadarStage0") == 0) {
@@ -2581,6 +2585,8 @@ static const MenuItem MENU_ITEMS_PERFCATEGORY[] = {
 // and Custom Gauges open screens of their own.
 #define ICEMAIN_SCREEN "UI_ICEMAIN.fng"
 #define ICEMAIN_TITLE_ID 0xDF86227Au
+// PORT: the licence plate row's icon, which the port draws itself (plateIcon()).
+#define PLATE_ICON 0x504C4943u
 static const MenuItem MENU_ITEMS_ICEMAIN[] = {
 	{ 0xC591C4B6u, 0x1EB104C8u, "CUSTOM GAUGES",  NULL, 0xA3 },
 	{ 0x02929058u, 0xA420BE7Cu, "NEON",           NULL, 0x9E },
@@ -4812,6 +4818,9 @@ static bool careerPastStage1(void) {
 // Whether the pause builder emits a row with this MenuItem::worldGate; defined
 // beside g_worldFromCareer.
 static bool menuWorldGateOpen(u8 gate);
+static bool extraRoadsOn(const Config* cfg);
+static bool extraRoadsOffered(const Config* cfg, const char* screenName);
+
 // Every career save goes through here; it stores the CareerSpeech state first.
 static bool careerSaveProfile(void);
 
@@ -4830,6 +4839,7 @@ static OptTarget optionsTarget(void) {
 	t.ctx = 1;
 	t.player = 0;
 	t.display = &g_display;
+	t.canExtraRoads = false;
 	return t;
 }
 
@@ -8520,6 +8530,9 @@ typedef struct {
 	char text[256];
 } FeDialog;
 static FeDialog g_feDialog;
+// Set while opening a dialog whose text holds what the player typed: it is shown as it is,
+// without the language table's markup.
+static bool g_feDialogPlain = false;
 
 static bool feDialogOwns(u32 objHash) {
 	return objHash == FEDLG_BLURB_HASH || objHash == FEDLG_LABEL1_HASH ||
@@ -8531,7 +8544,10 @@ static bool feDialogOwns(u32 objHash) {
 static bool feDialogText(const LangTable* lang, u32 objHash, char* out, size_t cap) {
 	u32 id = 0;
 	if (objHash == FEDLG_BLURB_HASH && g_feDialog.text[0]) {
-		langTextToUtf8(g_feDialog.text, out, cap);
+		if (g_feDialogPlain)
+			snprintf(out, cap, "%s", g_feDialog.text);
+		else
+			langTextToUtf8(g_feDialog.text, out, cap);
 		return true;
 	}
 	if (objHash == FEDLG_BLURB_HASH)
@@ -10484,6 +10500,13 @@ static void uniquesItems(MenuState* out, const LangTable* lang) {
 #define BODYSHOP_KIND_DECAL      4   // a decal zone or option (decalBrowserBuild())
 #define BODYSHOP_KIND_ICE        5   // a specialties row with a screen of its own
 #define BODYSHOP_KIND_CONV       6   // a carbon converter (slots 0x60 and 0x5D)
+#define BODYSHOP_KIND_PLATE      7   // PORT: the licence plate's text (plateEdit())
+// The licence plate row's slot, past the game's own CAR_SLOT_IDs, and what its question posts.
+#define PLATE_ROW_SLOT           0xF0
+#define PLATE_MSG_YES            0x504C5901u
+#define PLATE_MSG_NO             0x504C4E01u
+// A typed plate waiting for its Yes or No: the car in `slot` wears it meanwhile.
+static struct { bool on; int slot; char text[PLATE_TEXT_MAX + 1]; } g_platePick;
 // The converter slots' one part that is not carbon. With it fitted, the option offers to make
 // the panels carbon.
 #define CARBON_CONV_PLAIN        0xC8D313ACu
@@ -10744,6 +10767,20 @@ static const BodyShopCat* bodyShopCurrent(const MenuState* m) {
 	return &g_bodyShop.cat[m->selected];
 }
 
+// The licence plate row's icon, drawn the first time it is needed.
+static C2D_Image plateIcon(void) {
+	static C3D_Tex tex;
+	static const Tex3DS_SubTexture sub = { PLATE_ICON_DIM, PLATE_ICON_DIM, 0.0f, 1.0f, 1.0f, 0.0f };
+	if (!tex.data) {
+		if (!C3D_TexInit(&tex, PLATE_ICON_DIM, PLATE_ICON_DIM, GPU_LA8))
+			return (C2D_Image){ 0 };
+		C3D_TexSetFilter(&tex, GPU_LINEAR, GPU_LINEAR);
+		plate_icon((unsigned char*)tex.data);
+		C3D_TexFlush(&tex);
+	}
+	return (C2D_Image){ &tex, &sub };
+}
+
 static void bodyShopAddCategory(int slot, u32 icon, u32 label, const char* fallback, u8 kind) {
 	if (g_bodyShop.ncat >= BODYSHOP_MAX_CATS)
 		return;
@@ -10916,6 +10953,7 @@ static struct { int slot; u32 hash; int price; u8 entity; s16 index; } g_vinylCo
 static int g_vinylColCount;
 // The shops' part camera, defined further down.
 static void feCamLookAt(int slot, int group, const char* why);
+static void feCamLookAtPlate(void);
 static void feDoCarPartAnimNow(const Config* cfg, int loc, bool open);
 static void feDoCarPartAnimNowAt(const Config* cfg, int loc, bool open, float speed);
 static const Config* g_cfgMain;
@@ -12630,6 +12668,7 @@ static void bodyShopItems(const Config* cfg, MenuState* out, const LangTable* la
 		snprintf(g_bodyShop.iceFnText[k], sizeof(g_bodyShop.iceFnText[k]), "%s", raw ? raw : "");
 	}
 	g_bodyShop.purging = false;
+	g_platePick.on = false;
 	// ---- Categories ----
 	// Car specialties: the rows of MENU_ITEMS_ICEMAIN, without Custom Gauges when
 	// entered from the crib. Plain slots list their parts here; the others open a
@@ -12665,6 +12704,9 @@ static void bodyShopItems(const Config* cfg, MenuState* out, const LangTable* la
 			bodyShopAddCategory(slot, it->iconHash, it->labelHash, it->fallbackLabel,
 				plain ? BODYSHOP_KIND_PARTS : BODYSHOP_KIND_ICE);
 		}
+		// PORT: a row of its own for the licence plate's text, which the game never let
+		// the player change.
+		bodyShopAddCategory(PLATE_ROW_SLOT, PLATE_ICON, 0, "License Plate", BODYSHOP_KIND_PLATE);
 	}
 	// Carbon parts: four lists of carbon parts, then the two converters that turn
 	// the car's body (0x60) or hood (0x5D) to carbon and back. A converter's name
@@ -12895,6 +12937,8 @@ static void bodyShopItems(const Config* cfg, MenuState* out, const LangTable* la
 			// Locked above, with the brand list.
 		} else if (g_bodyShop.spinnerMode || g_bodyShop.rimsMode) {
 			c->locked = c->count == 0;
+		} else if (c->kind == BODYSHOP_KIND_PLATE) {
+			c->locked = !gProfile.isLoaded || cs < 0 || cs >= PROFILE_CAREER_ARRAYS;
 		} else if (c->kind == BODYSHOP_KIND_VINYL || c->kind == BODYSHOP_KIND_DECAL) {
 			// Done by vinylBrowserBuild() / decalBrowserBuild().
 		} else if (g_bodyShop.iceMode) {
@@ -15690,7 +15734,8 @@ static bool loadFngScreenFresh(const Config* cfg, const char* screenName, bool f
 	if ((strcasecmp(screenName, "UI_Options.fng") == 0 ||
 			strcasecmp(screenName, "UI_PauseOptions.fng") == 0 || ctrlScreen || cdScreen) &&
 			g_optionsPage >= 0) {
-		const OptTarget t = optionsTarget();
+		OptTarget t = optionsTarget();
+		t.canExtraRoads = extraRoadsOffered(cfg, screenName);
 		out->modeIsOptions = true;
 		out->modeRowCount = options_build_rows((OptPage)g_optionsPage, &t,
 			out->optRows, OPTIONS_MAX_ROWS);
@@ -16869,7 +16914,9 @@ static bool loadFngScreenFresh(const Config* cfg, const char* screenName, bool f
 		// For a track row this is its region or race type icon.
 		u32 h = it->iconHash;
 		C2D_Image img = {0};
-		if (haveFront)
+		if (h == PLATE_ICON)
+			img = plateIcon();
+		if (!img.tex && haveFront)
 			img = texcache_get(&out->texCache, &frontPack, h);
 		if (!img.tex && haveGlobal)
 			img = texcache_get(&out->texCache, &pack, h);
@@ -17865,6 +17912,7 @@ static unsigned int  g_custSnapParts[PROFILE_CAR_SLOTS];
 static unsigned char g_custSnapInstalled[PROFILE_NUM_PERF_PARTS];
 static float         g_custSnapUpgrade[PROFILE_NUM_UPGRADE_PATHS];
 static unsigned char g_custSnapTuning[sizeof(gProfile.careerTuning[0])];
+static char          g_custSnapPlate[PLATE_TEXT_MAX + 1];
 
 // Looks one string up in English.bin, with dflt when it isn't there.
 static void custLangText(const Config* cfg, u32 id, const char* dflt, char* out, size_t cap) {
@@ -17887,7 +17935,8 @@ static bool custWorkDirty(void) {
 		memcmp(g_custSnapInstalled, gProfile.careerInstalledParts[w],
 			sizeof(g_custSnapInstalled)) != 0 ||
 		memcmp(g_custSnapUpgrade, gProfile.careerUpgradePath[w], sizeof(g_custSnapUpgrade)) != 0 ||
-		memcmp(g_custSnapTuning, gProfile.careerTuning[w], sizeof(g_custSnapTuning)) != 0;
+		memcmp(g_custSnapTuning, gProfile.careerTuning[w], sizeof(g_custSnapTuning)) != 0 ||
+		strcmp(g_custSnapPlate, gProfile.careerPlate[w]) != 0;
 }
 
 // Starts customizing the selected car: finds or makes its tuned slot, copies it
@@ -17936,6 +17985,7 @@ static bool custCarAccept(const Config* cfg, const MenuState* m, MenuState* dlg,
 	memcpy(g_custSnapInstalled, gProfile.careerInstalledParts[w], sizeof(g_custSnapInstalled));
 	memcpy(g_custSnapUpgrade, gProfile.careerUpgradePath[w], sizeof(g_custSnapUpgrade));
 	memcpy(g_custSnapTuning, gProfile.careerTuning[w], sizeof(g_custSnapTuning));
+	memcpy(g_custSnapPlate, gProfile.careerPlate[w], sizeof(g_custSnapPlate));
 	gProfile.currentCarSlot = w;
 	g_customizeEntry = CUSTOMIZE_ENTRY_CUSTOMIZE;
 	resolveProfileCar(cfg, &gProfile);
@@ -20076,6 +20126,7 @@ static void custDynoYes(void) {
 				sizeof(g_custSnapInstalled));
 			memcpy(g_custSnapUpgrade, gProfile.careerUpgradePath[w], sizeof(g_custSnapUpgrade));
 			memcpy(g_custSnapTuning, gProfile.careerTuning[w], sizeof(g_custSnapTuning));
+			memcpy(g_custSnapPlate, gProfile.careerPlate[w], sizeof(g_custSnapPlate));
 		}
 	}
 	feSetLastButton("UI_ChooseCustomizeCategory.fng", 0);
@@ -20837,6 +20888,113 @@ static void bodyShopShowOk(const Config* cfg, MenuState* dlg, int which, const c
 		BODYSHOP_MSG_OK, text);
 }
 
+// Keeps the keyboard up, with a note, while what is typed has nothing a plate can show.
+static SwkbdCallbackResult plateFilter(void* user, const char** msg, const char* text, size_t len) {
+	(void)user;
+	(void)len;
+	char t[PLATE_TEXT_MAX + 1];
+	plate_clean(text, t);
+	if (t[0])
+		return SWKBD_CALLBACK_OK;
+	*msg = "Use the plain letters, numbers\nand symbols.";
+	return SWKBD_CALLBACK_CONTINUE;
+}
+
+// Opens the software keyboard for a plate's text. True with it in `out`, "" meaning the
+// game's own plate; false when it is cancelled. The main loop's frame is closed and the
+// music held meanwhile, as in profileNameInput().
+static bool plateKeyboard(const Config* cfg, const char* initial, char out[PLATE_TEXT_MAX + 1]) {
+	if (cfg && cfg->dbgSwkbdName[0]) {
+		plate_clean(cfg->dbgSwkbdName, out);
+		dlog("plate: keyboard bypassed (DbgSwkbdName)");
+		return true;
+	}
+	C3D_FrameEnd(0);
+	SwkbdState s;
+	char typed[PLATE_TEXT_MAX * 4 + 1] = "";
+	swkbdInit(&s, SWKBD_TYPE_NORMAL, 3, PLATE_TEXT_MAX);
+	swkbdSetButton(&s, SWKBD_BUTTON_LEFT, "Cancel", false);
+	swkbdSetButton(&s, SWKBD_BUTTON_MIDDLE, "Standard", false);
+	swkbdSetButton(&s, SWKBD_BUTTON_RIGHT, "OK", true);
+	swkbdSetHintText(&s, "License plate (8 characters)");
+	if (initial[0])
+		swkbdSetInitialText(&s, initial);
+	swkbdSetValidation(&s, SWKBD_NOTEMPTY_NOTBLANK, SWKBD_FILTER_CALLBACK, 0);
+	swkbdSetFilterCallback(&s, plateFilter, NULL);
+	bool held[AUDIO_MUSIC_SLOTS] = { false };
+	for (int k = 0; k < AUDIO_MUSIC_SLOTS; k++) {
+		if (audioMusicIsPlaying((AudioMusicSlot)k) && !audioMusicIsPaused((AudioMusicSlot)k)) {
+			audioMusicPause((AudioMusicSlot)k, true);
+			held[k] = true;
+		}
+	}
+	const SwkbdButton btn = swkbdInputText(&s, typed, sizeof(typed));
+	for (int k = 0; k < AUDIO_MUSIC_SLOTS; k++)
+		if (held[k])
+			audioMusicPause((AudioMusicSlot)k, false);
+	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	out[0] = '\0';
+	if (btn == SWKBD_BUTTON_MIDDLE)
+		return true;
+	if (btn != SWKBD_BUTTON_RIGHT)
+		return false;
+	plate_clean(typed, out);
+	return out[0] != '\0';
+}
+
+// A on the licence plate row: the keyboard, then the car shown from behind in the new
+// plate while a question asks whether to keep it (plateMessage()).
+static void plateEdit(const Config* cfg, MenuState* dlg) {
+	const int cs = gProfile.currentCarSlot;
+	char text[PLATE_TEXT_MAX + 1], b[160];
+	if (cs < 0 || cs >= PROFILE_CAREER_ARRAYS ||
+			!plateKeyboard(cfg, gProfile.careerPlate[cs], text)) {
+		dlog("plate: nothing typed");
+		return;
+	}
+	if (strcmp(text, gProfile.careerPlate[cs]) == 0) {
+		dlog("plate: the same as before");
+		return;
+	}
+	if (text[0])
+		snprintf(b, sizeof(b), "Put %s on your license plate?", text);
+	else
+		snprintf(b, sizeof(b), "Go back to the standard license plate?");
+	static const u32 label[3] = { 0x0000F770u, 0x0000061Cu, 0u };   // Yes, No
+	static const u32 post[3] = { PLATE_MSG_YES, PLATE_MSG_NO, 0u };
+	g_feDialogPlain = true;
+	const bool up = feDialogShow(cfg, dlg, feDialogPackageFor(b), 2, label, post, PLATE_MSG_NO, 0u, b);
+	g_feDialogPlain = false;
+	if (!up)
+		return;
+	g_feDialog.current = 0;   // on Yes: A keeps what was just typed, B doesn't
+	g_platePick.on = true;
+	g_platePick.slot = cs;
+	snprintf(g_platePick.text, sizeof(g_platePick.text), "%s", text);
+	g_profileCarChanged = true;
+	feCamLookAtPlate();
+	snprintf(b, sizeof(b), "plate: car slot %d tries on \"%s\"", cs, text);
+	dlog(b);
+}
+
+// The question's answer: Yes keeps the plate, anything else puts the old one back.
+static void plateMessage(u32 msg) {
+	const bool yes = msg == PLATE_MSG_YES;
+	char b[96];
+	if (yes) {
+		snprintf(gProfile.careerPlate[g_platePick.slot], sizeof(gProfile.careerPlate[0]), "%s",
+			g_platePick.text);
+		g_profileEdits++;
+		feSoundPlayCell(13, 0);
+	} else {
+		g_profileCarChanged = true;
+	}
+	g_platePick.on = false;
+	feCamStop("license plate");
+	snprintf(b, sizeof(b), "plate: %s", yes ? "Yes -- kept" : "No -- the old one is back");
+	dlog(b);
+}
+
 // A on a category in any of the shops that use the parts browser (body shop, audio /
 // ICE, neon, spinners, rims, carbon). Depending on the category it opens the parts
 // list, pushes another screen, or shows why the part can't be fitted. Some conflicts
@@ -20849,6 +21007,10 @@ static void bodyShopAcceptCategory(const Config* cfg, MenuState* m, MenuState* d
 	if (c->locked) {
 		snprintf(b, sizeof(b), "body shop: A on locked category 0x%X", (unsigned)c->slot);
 		dlog(b);
+		return;
+	}
+	if (c->kind == BODYSHOP_KIND_PLATE) {
+		plateEdit(cfg, dlg);
 		return;
 	}
 	// The audio / visual shop and its sub-screens.
@@ -21903,6 +22065,10 @@ static void customizeInstallPart(const Config* cfg, int cs, int s, u32 h, int le
 	bool hoodVinyls, int* removedOut);
 static void bodyShopMessage(const Config* cfg, MenuState* m, u32 msg) {
 	char b[224];
+	if (g_platePick.on) {
+		plateMessage(msg);
+		return;
+	}
 	if (g_bodyShop.rimBrandMode) {
 		const int rcs = gProfile.currentCarSlot;
 		if (msg != RIM_MSG_STOCK_YES || !cfg || rcs < 0 || rcs >= PROFILE_CAREER_ARRAYS) {
@@ -30211,8 +30377,12 @@ static bool loadCareerCar(const Config* cfg, const char* dir, int slot) {
 	const u64 t0 = osGetTime();
 	// A shop's part preview (uniquesPreviewSync()).
 	const bool preview = g_carPreview.on && g_carPreview.slot == slot;
+	// Its own plate text, or the one being tried on; only for this build.
+	carkit_plate(g_platePick.on && g_platePick.slot == slot ? g_platePick.text
+		: gProfile.careerPlate[slot]);
 	g_car = assembleKitCar(cfg, dir, preview ? g_carPreview.parts : parts, PROFILE_CAR_SLOTS,
 		&info);
+	carkit_plate(NULL);
 	g_feCarSlot = g_car ? slot : -1;
 	if (preview) {
 		snprintf(b, sizeof(b), "car: career slot %d built with the uniques preview (row %d)",
@@ -30882,6 +31052,19 @@ static void feCamLookAt(int slot, int group, const char* why) {
 	dlog(b);
 }
 
+// PORT: a shot of the licence plate, close on the back of the car; the game has none.
+static void feCamLookAtPlate(void) {
+	static const FeCamRec rec = { PLATE_ROW_SLOT, 84.0f, 0.0f, 10.5f, { -0.0602f, 4.4816f, 0.92f },
+		{ -0.0602f, -4.0f, 1.2033f } };
+	FeCamPose p;
+	feCamLookClose();
+	feCamRecPose(&rec, &p);
+	g_feCam.minDur = 0.3f;
+	g_feCam.looking = true;
+	g_feCam.slot = rec.slot;
+	feCamSetDesired(&p, rec.car, rec.tire);
+}
+
 // Brings the camera and car back to rest, over at least 2.5 s (StopLookingAtParts,
 // 0x8006e990). PORT: the car goes to the port's own rest angle, with straight tyres.
 static void feCamStop(const char* why) {
@@ -30998,6 +31181,10 @@ static bool sceneCarView(void) {
 // The loaded track set: "L4RA" is the city, and a race on another set opens that instead
 // (TrackInfo +0x40, see trackdb.h). Every track file's path is built from it.
 static char g_region[8] = "L4RA";
+// The set whose roads and scenery are loaded: g_region, or with the Extra Roads option on,
+// OPEN_CITY_SET for free roam, the same city with the tunnel and the cross street open.
+static char g_worldSet[8] = "L4RA";
+#define OPEN_CITY_SET "L4RD"
 // The track number and direction the world was loaded for, set with g_region by
 // worldPickRegion(). The world animations depend on both.
 static int g_worldTrack = 4000;
@@ -31015,6 +31202,13 @@ static bool g_worldReversed = false;
 static bool regionPath(const Config* cfg, const char* fmt, char* out, size_t cap) {
 	char rel[96];
 	snprintf(rel, sizeof(rel), fmt, g_region);
+	return buildGamePath(cfg, rel, out, cap);
+}
+
+// regionPath() for the roads and scenery, which come from g_worldSet.
+static bool worldSetPath(const Config* cfg, const char* fmt, char* out, size_t cap) {
+	char rel[96];
+	snprintf(rel, sizeof(rel), fmt, g_worldSet);
 	return buildGamePath(cfg, rel, out, cap);
 }
 
@@ -32168,6 +32362,25 @@ static bool regionOnCard(const Config* cfg, const char* region) {
 	struct stat st;
 	snprintf(rel, sizeof(rel), WORLD_TRACK_DIR_FMT "/WORLD.NFSZ", region);
 	return buildGamePath(cfg, rel, path, sizeof(path)) && stat(path, &st) == 0;
+}
+
+// Whether free roam has the extra roads: the option is on and their set is on the card.
+static bool extraRoadsOn(const Config* cfg) {
+	return (gProfile.options.gameplay.extraRoads || cfg->dbgExtraRoads) &&
+		regionOnCard(cfg, OPEN_CITY_SET);
+}
+
+// The set `track`'s roads and scenery come from, given the set it belongs to.
+static const char* worldSetFor(const Config* cfg, int track, const char* region) {
+	return track == WORLD_FREE_ROAM_TRACK && strcmp(region, "L4RA") == 0 && extraRoadsOn(cfg)
+		? OPEN_CITY_SET : region;
+}
+
+// Whether an options screen has the Extra Roads row. Only the main menu's does, since the
+// city is loaded with or without them on the way into it.
+static bool extraRoadsOffered(const Config* cfg, const char* screenName) {
+	return !g_world && strcasecmp(screenName, "UI_Options.fng") == 0 &&
+		regionOnCard(cfg, OPEN_CITY_SET);
 }
 
 // A pending change of track set: into a race elsewhere (such as a URL event on L4RG), or
@@ -35618,7 +35831,7 @@ static void ioBenchLine(const char* what, u64 ticks, u32 bytes, int calls) {
 // is served from what the one before brought in.
 static void ioBench(const Config* cfg) {
 	char path[600];
-	if (!regionPath(cfg, WORLD_TRACK_DIR_FMT "/WORLD.NFSZ", path, sizeof(path)))
+	if (!worldSetPath(cfg, WORLD_TRACK_DIR_FMT "/WORLD.NFSZ", path, sizeof(path)))
 		return;
 	struct stat st;
 	const u32 big = 2u << 20;
@@ -35642,7 +35855,7 @@ static void ioBench(const Config* cfg) {
 	for (int i = 0; i < 2; i++) {
 		char sp[600];
 		char rp[64];
-		snprintf(rp, sizeof(rp), WORLD_TRACK_DIR_FMT "%s", g_region, kOpenSecs[i]);
+		snprintf(rp, sizeof(rp), WORLD_TRACK_DIR_FMT "%s", g_worldSet, kOpenSecs[i]);
 		if (!buildGamePath(cfg, rp, sp, sizeof(sp)))
 			continue;
 		const u64 a0 = svcGetSystemTick();
@@ -36253,7 +36466,10 @@ static void worldPickRegion(const Config* cfg) {
 		region = NULL;
 	}
 	snprintf(g_region, sizeof(g_region), "%s", region ? region : "L4RA");
-	snprintf(b, sizeof(b), "region: %s, for track %d", g_region, track);
+	snprintf(g_worldSet, sizeof(g_worldSet), "%s", worldSetFor(cfg, track, g_region));
+	trackmap_set_extra_roads(extraRoadsOn(cfg));
+	snprintf(b, sizeof(b), "region: %s, for track %d, roads from %s", g_region, track,
+		g_worldSet);
 	dlog(b);
 }
 
@@ -36403,8 +36619,13 @@ static bool worldEnter(const Config* cfg, void (*tick)(void*), void* tickUd) {
 	world_set_vram_tex(g_vramTexCfg);
 	worldPickRegion(cfg);
 	char dir[560];
-	if (!regionPath(cfg, WORLD_TRACK_DIR_FMT, dir, sizeof(dir)))
+	if (!worldSetPath(cfg, WORLD_TRACK_DIR_FMT, dir, sizeof(dir)))
 		return false;
+	// Another set's roads come without the city's career gates.
+	char gates[560] = "";
+	if (strcmp(g_worldSet, g_region) != 0)
+		regionPath(cfg, WORLD_TRACK_DIR_FMT, gates, sizeof(gates));
+	world_set_gates_dir(gates);
 	// The loading screen up before any of the loading.
 	if (tick)
 		tick(tickUd);
@@ -36598,6 +36819,8 @@ static bool worldEnter(const Config* cfg, void (*tick)(void*), void* tickUd) {
 		char routes[560];
 		if (regionPath(cfg, WORLD_TRACK_ROUTES_FMT, routes, sizeof(routes)))
 			gps_load(routes, dlog);
+		if (strcmp(g_worldSet, OPEN_CITY_SET) == 0 && strcmp(g_region, OPEN_CITY_SET) != 0)
+			gps_add_open_roads(dlog);
 		char arrow[560];
 		if (buildGamePath(cfg, "GLOBAL/GPSARROW.nfsc", arrow, sizeof(arrow)))
 			g_gpsArrow = model3d_load(arrow);
@@ -39638,7 +39861,8 @@ static bool raceStartTrack(int i) {
 			dlog(b);
 			return false;
 		}
-		if (region && strcmp(region, g_region) != 0 && switchLoadArmed()) {
+		if (region && (strcmp(region, g_region) != 0 ||
+			strcmp(worldSetFor(cfg, track, region), g_worldSet) != 0) && switchLoadArmed()) {
 			switchLoadShow();
 			regionSwitchAsk(true, i, region, NULL, 0.0f);
 			return true;
@@ -40280,7 +40504,9 @@ static void raceFinishEvent(bool commit, bool mayWrite, bool stay) {
 	// entry then does everything the branch below does. A post-race movie also
 	// goes that way, as it plays with the world unloaded.
 	const char* home = stay ? trackRegion(rr->cfg, WORLD_FREE_ROAM_TRACK) : NULL;
-	if (home && (movie || strcmp(home, g_region) != 0) && switchLoadArmed()) {
+	if (home && (movie || strcmp(home, g_region) != 0 ||
+		strcmp(worldSetFor(rr->cfg, WORLD_FREE_ROAM_TRACK, home), g_worldSet) != 0) &&
+		switchLoadArmed()) {
 		switchLoadShow();
 		regionSwitchAsk(false, 0, home, rr->spawnPos, rr->spawnYaw);
 	} else if (stay) {
@@ -51315,7 +51541,6 @@ static void worldSimStep(const Config* cfg, u32 kHeld, u32 kDown, float frameDt)
 	worldInput(kHeld, kDown, worldDt);
 	replayRecordFrame(worldDt);
 	playerZoneUpdate(frameDt);
-	dbgRaceNowTick(cfg, frameDt);
 	worldGpsTick(cfg);
 	worldTimerTick(worldDt);
 	introNisTick(kDown, worldDt);
@@ -58084,6 +58309,8 @@ int main(int argc, char* argv[])
 			SwitchLoad switchLoad = { haveConfig ? &cfg : NULL, &menu,
 				{ targetTop, targetBottom, &menu, 0 }, false, haveEaTrax };
 			g_switchLoad = &switchLoad;
+			if (haveConfig)
+				dbgRaceNowTick(&cfg, 1.0f / 60.0f);
 			// Audio for the world. The sound effects are updated every frame, the
 			// overlays' too, so a sound cut off by the pause winds down instead of
 			// hanging (carsfx.h).

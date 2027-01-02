@@ -211,6 +211,20 @@ destination, points to it with the distance, and its **X** turns the GPS
 off. In races, 3DS puts your place, lap, times and the field on the left and
 the whole course on the right.
 
+## Extras
+
+Two things the PC game doesn't have:
+
+- **License plates.** Car Specialties shop > **License Plate**, last in the
+  row: in the shops in free roam, in the career garage and in Customize on
+  the main menu. Type up to 8 characters; letters are shown as capitals.
+  Every car has its own plate, and **Standard** on the keyboard brings the
+  game's own plate back. The texts are saved in a `.plates` file beside the
+  profile.
+- **Extra Roads.** Options > Gameplay on the main menu, off by default. It
+  opens the closed freeway tunnel and the cross street near it in free roam,
+  with the maps, the GPS and traffic using them.
+
 ## Local Wireless
 
 **LAN** on the main menu races two to six consoles, in every race
