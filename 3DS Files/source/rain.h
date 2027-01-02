@@ -34,7 +34,8 @@
 // scaled by dt * 60 so the rain falls as fast at the 3DS's rate. The lens drops
 // (OnScreenRain, "Rain Splatter" on PC) are PC's too: the GameCube keeps their state but
 // never draws them. Split screen is not ported, so its reduced intensity never applies.
-// never draws them.
+// The streaks are at least one pixel wide and those outside the headlights brighter than
+// retail's, which break into specks on the 240-line screen.
 #pragma once
 
 #include <3ds.h>
@@ -89,21 +90,19 @@ float rain_dampness(void);     // Rain +0x43E8, 0..1
 // the fog colour the frame is drawn with (0xRRGGBB).
 bool rain_haze(u32 fogRgb, u8 rgb[3]);
 
-// The world fog in the rain. PC's CalculateFogInfo (SPEED2.EXE 0x614300) blends the Normal
-// Fog set at the car toward the Night Raining Fog's by the intensity, and eDisplayFrame
-// (0x5CB02D) turns it into a visibility per vertex:
+// The world fog, from the car's place and the rain. PC's CalculateFogInfo (SPEED2.EXE
+// 0x614300) takes the Normal Fog set at the car, blended toward the Night Raining Fog's by
+// the rain's intensity, and eDisplayFrame (0x5CB02D) turns it into a visibility:
 //   min(max((250 - z) / (250 - start), floor), 1), z the eye depth, 1 = clear,
 //   floor = 1 - density, at most 0.6
-// `wet` has the rain blended in, `dry` does not. rain_fog() is false when it is not raining
-// or there is no Normal Fog layer.
-// PORT: the port's world fog is its own, so only the ratio wet over dry is laid on top of
-// it (main.c rainFogTick).
+// So dry fog never hides more than 40% of anything. rain_fog() is false until the fog
+// has been read at the car, or when the track has no Normal Fog layer.
 #define RAIN_FOG_END 250.0f   // 0x7A27A0
 typedef struct {
 	float start;   // depth where the fog begins, metres (FogInfo[3], field 1)
 	float floor;   // least visibility it goes down to (FogValue.z)
 } RainFog;
-bool rain_fog(RainFog* wet, RainFog* dry);
+bool rain_fog(RainFog* fog);
 // The visibility at eye depth `z`, by the formula above.
 float rain_fog_visibility(const RainFog* f, float z);
 

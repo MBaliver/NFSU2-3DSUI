@@ -345,16 +345,9 @@ def main():
 
     if args.dump:
         os.makedirs(args.dump, exist_ok=True)
-        try:
-            from PIL import Image
-        except ImportError:
-            Image = None
-        if Image is None:
-            print("warning: Pillow not installed -- skipping --dump")
-        else:
-            for hsh, name, w, h, fmt, rgba in picks:
-                Image.frombytes("RGBA", (w, h), rgba).save(
-                    os.path.join(args.dump, "%s.png" % name))
+        from png_write import write_png
+        for hsh, name, w, h, fmt, rgba in picks:
+            write_png(os.path.join(args.dump, "%s.png" % name), w, h, rgba)
 
     entries, blob = [], bytearray()
     for hsh, name, w, h, srcfmt, rgba in picks:

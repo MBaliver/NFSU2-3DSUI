@@ -286,7 +286,6 @@ static void buildAudio(const OptTarget* t, RowSink* sink) {
 
 // Gameplay (0x4B7310): the PC's seven rows, then the port's.
 static void buildGameplay(const OptTarget* t, RowSink* sink) {
-	(void)t;
 	addRow(sink, OPT_JUMP_CAMERA, LBL_JUMP_CAMERA, false, false);  // 0x791C00
 	addRow(sink, OPT_REARVIEW, LBL_REARVIEW, false, false);        // 0x791C48
 	addRow(sink, OPT_SPEEDO_UNITS, LBL_SPEEDO, false, false);      // 0x791C90
@@ -299,6 +298,7 @@ static void buildGameplay(const OptTarget* t, RowSink* sink) {
 	// (main.c carDamageUpdate()).
 	if (t->display)
 		addRow(sink, OPT_CAR_DAMAGE, LBL_CAR_DAMAGE, false, false);
+<<<<<<< HEAD
 	// PORT (#471, the user's own): the GPS arrow's and the minimap rings'
 	// colour, per profile. English.bin has no key for it.
 	addTextRow(sink, OPT_GPS_COLOUR, portstr(PS_OPT_GPS_COLOR), false);
@@ -307,6 +307,17 @@ static void buildGameplay(const OptTarget* t, RowSink* sink) {
 	// PORT (the user's): optional camera cycle button on the touch screen.
 	if (t->port)
 		addTextRow(sink, OPT_TOUCH_CAMERA, portstr(PS_OPT_TOUCH_CAMERA), false);
+||||||| 382bc69
+	// PORT: the port's own two, see OptGameplay.
+	addTextRow(sink, OPT_GPS_COLOUR, "GPS Color", false);
+	addTextRow(sink, OPT_BOTTOM_SCREEN, "Bottom Screen", false);
+=======
+	// PORT: the port's own, see OptGameplay.
+	addTextRow(sink, OPT_GPS_COLOUR, "GPS Color", false);
+	addTextRow(sink, OPT_BOTTOM_SCREEN, "Bottom Screen", false);
+	if (t->canExtraRoads)
+		addTextRow(sink, OPT_EXTRA_ROADS, "Extra Roads", false);
+>>>>>>> v2.0.0
 }
 
 // Player (0x4B7CD0), for the player being edited. The trailing address is each row's
@@ -619,6 +630,10 @@ void options_row_value(const OptTarget* t, OptKind kind, OptValue* out) {
 		out->valueHash = (t->port && t->port->touchCamera) ? VAL_ON : VAL_OFF;
 		break;
 
+	case OPT_EXTRA_ROADS: // PORT
+		out->valueHash = g->extraRoads ? VAL_ON : VAL_OFF;
+		break;
+
 	case OPT_SPEEDO_UNITS: // 0x49AEE0
 		out->valueHash = g->speedoUnits ? VAL_KMH : VAL_MPH;
 		break;
@@ -847,6 +862,10 @@ bool options_adjust(const OptTarget* t, OptKind kind, bool right) {
 			OPTIONS_GPS_COLOURS - 1, right);
 		break;
 
+	case OPT_EXTRA_ROADS: // PORT
+		g->extraRoads = g->extraRoads ? 0 : 1;
+		break;
+
 	case OPT_SPEEDO_UNITS: // 0x49AE80
 		g->speedoUnits = swap01(g->speedoUnits);
 		break;
@@ -986,6 +1005,7 @@ OptAccept options_accept(const OptTarget* t, OptKind kind) {
 	// PORT: these step on A too.
 	case OPT_STEREO:
 	case OPT_STEREO_STYLE:
+<<<<<<< HEAD
 	case OPT_RESOLUTION: // PORT: its two modes
 	case OPT_GPS_COLOUR: // PORT (#471)
 	case OPT_DRAG_TRIGGER_SHIFT:
@@ -994,6 +1014,16 @@ OptAccept options_accept(const OptTarget* t, OptKind kind) {
 	case OPT_ACC_LANGUAGE: // PORT: the Accessibility page
 	case OPT_ACC_LARGE_TEXT:
 	case OPT_ACC_HIGH_CONTRAST:
+||||||| 382bc69
+	case OPT_RESOLUTION:
+	case OPT_GPS_COLOUR:
+	case OPT_BOTTOM_SCREEN:
+=======
+	case OPT_RESOLUTION:
+	case OPT_GPS_COLOUR:
+	case OPT_BOTTOM_SCREEN:
+	case OPT_EXTRA_ROADS:
+>>>>>>> v2.0.0
 		options_adjust(t, kind, true);
 		return OPTACCEPT_CHANGED;
 	default:

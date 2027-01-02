@@ -1,6 +1,7 @@
 // The weather: rain streaks around the car, wind, the wet road, haze and rain fog, and the
 // drops on the camera lens. See rain.h for the retail functions; the +0x offsets here are
 // fields of the GameCube's Rain class.
+#include "model3d.h"
 #include "rain.h"
 
 #include <math.h>
@@ -464,9 +465,11 @@ static const TrackPathZone* coverFind(float x, float y, u32 type, const TrackPat
 	return trackpath_find(s.paths, x, y, type, after && after->type == type ? after : NULL);
 }
 
-// Puts a landed drop back at the top of the box.
-static void seed(Drop* d) {
-	d->pos[s.cur][2] = kAheadZ + kBoundZ;
+// Puts a landed drop back at the top of the box, less a part of the last tick's fall: it
+// landed somewhere inside that tick. Without this a low frame rate gives every drop the
+// same whole number of frames to fall, and the rain blinks as one sheet.
+static void seed(Drop* d, float k) {
+	d->pos[s.cur][2] = kAheadZ + kBoundZ - rnd(kRainZConst * k);
 	memcpy(d->pos[s.prev], d->pos[s.cur], sizeof(d->pos[0]));
 }
 
@@ -611,7 +614,7 @@ static void rainStep(float dt, const RainInput* in, float k) {
 			if ((unsigned)(d->type - 4) > 1u) {
 				d->lit = 0;
 				if (d->state == 1)
-					seed(d);
+					seed(d, k);
 				d->state = 0;
 			}
 		}
@@ -690,6 +693,11 @@ void rain_update(float dt, const RainInput* in, float forceIntensity) {
 	rainStep(dt, in, k);
 }
 
+// Streak look for the 240-line screen, where retail's break into specks: never thinner than
+// one pixel, and the drops outside the headlights brighter than retail's 100 grey at 0x1C.
+static const float kScreenHalfH = 120.0f;
+static const u8 kLitGrey = 0x80, kLitAlpha = 0x70, kDimGrey = 0x70, kDimAlpha = 0x30;
+
 void rain_draw(const C3D_Mtx* vp) {
 	s.lastQuads = 0;
 	if (!s.open || !s.texOk || !s_progReady || !s.vbuf[0] || s.count[0] == 0)
@@ -698,6 +706,13 @@ void rain_draw(const C3D_Mtx* vp) {
 	const float c = cosf((float)s.yaw * (6.28318531f / 65536.0f));
 	const float sn = sinf((float)s.yaw * (6.28318531f / 65536.0f));
 	const float u0 = s.sub.left, u1 = s.sub.right, v0 = s.sub.top, v1 = s.sub.bottom;
+	// Across a streak the texture is read at its middle: its soft edges would thin a streak
+	// this narrow away.
+	const float uMid = 0.5f * (u0 + u1);
+	const C3D_FVec* row = vp->r;
+	// Half a pixel's width in m, per m of depth.
+	const float halfPx = 0.5f / (kScreenHalfH * sqrtf(row[0].x * row[0].x + row[0].y * row[0].y
+	                                                  + row[0].z * row[0].z));
 	int quads = 0;
 	for (int i = 0; i < RAIN_POINTS; i++) {
 		const Drop* d = &s.drop[i];
@@ -714,20 +729,27 @@ void rain_draw(const C3D_Mtx* vp) {
 		const float* cl = s.camLocal;
 		float side[3] = { cl[1] * dir[2] - cl[2] * dir[1], cl[2] * dir[0] - cl[0] * dir[2],
 		                  cl[0] * dir[1] - cl[1] * dir[0] };
+		const float sl = sqrtf(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+		const float depth = row[3].x * (s.carPos[0] + cur[0] * c - cur[1] * sn)
+		                  + row[3].y * (s.carPos[1] + cur[0] * sn + cur[1] * c)
+		                  + row[3].z * (s.carPos[2] + cur[2]) + row[3].w;
+		if (sl < 1e-4f || depth < 0.5f)
+			continue;
+		// One to three pixels wide.
+		const float thin = halfPx * depth;
+		const float across = (kRadiusX < thin ? thin : kRadiusX > 3.0f * thin ? 3.0f * thin : kRadiusX) / sl;
 		const float along = kRadiusY + s.stretch;
 		float corner[4][3];
 		for (int k = 0; k < 3; k++) {
-			side[k] *= kRadiusX;
+			side[k] *= across;
 			const float a = dir[k] * along;
 			corner[0][k] = cur[k] - (side[k] + a);
 			corner[1][k] = cur[k] + (side[k] - a);
 			corner[2][k] = cur[k] + (side[k] + a);
 			corner[3][k] = cur[k] + (a - side[k]);
 		}
-		// The two ePolys of the Rain: lit 0x80 grey at 0x80, the rest
-		// 100 grey at 0x1C.
-		const u8 g = d->lit ? 0x80 : 100, al = d->lit ? 0x80 : 0x1C;
-		static const float kU[4] = { 0, 1, 1, 0 }, kV[4] = { 0, 0, 1, 1 };
+		const u8 g = d->lit ? kLitGrey : kDimGrey, al = d->lit ? kLitAlpha : kDimAlpha;
+		static const float kV[4] = { 0, 0, 1, 1 };
 		RainVert* q = vb + quads * 4;
 		for (int v = 0; v < 4; v++) {
 			const float* l = corner[v];
@@ -736,7 +758,7 @@ void rain_draw(const C3D_Mtx* vp) {
 			q[v].pos[2] = s.carPos[2] + l[2];
 			q[v].rgba[0] = q[v].rgba[1] = q[v].rgba[2] = g;
 			q[v].rgba[3] = al;
-			q[v].uv[0] = kU[v] ? u1 : u0;
+			q[v].uv[0] = uMid;
 			q[v].uv[1] = kV[v] ? v1 : v0;
 		}
 		quads++;
@@ -771,6 +793,7 @@ void rain_draw(const C3D_Mtx* vp) {
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA,
 		GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
 	C3D_TexBind(0, &s.tex);
+	model3d_draw_prime();
 	C3D_DrawElements(GPU_TRIANGLES, quads * 6, C3D_UNSIGNED_SHORT, s.ibuf);
 	C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
 	C3D_TexEnvScale(env, C3D_RGB, GPU_TEVSCALE_1);
@@ -879,6 +902,7 @@ void rain_lens_draw(const C3D_Tex* frame, int eye) {
 	// Source over, the frame's alpha kept.
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA,
 		GPU_ZERO, GPU_ONE);
+	model3d_draw_prime();
 	C3D_DrawElements(GPU_TRIANGLES, n * LENS_GI, C3D_UNSIGNED_SHORT, s.lensIb);
 	C3D_TexEnvInit(env);
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA,
@@ -945,11 +969,11 @@ static void fogInfo(float I, RainFog* f) {
 	f->floor = fl > 0.6f ? 0.6f : fl;
 }
 
-bool rain_fog(RainFog* wet, RainFog* dry) {
-	if (!s.open || !s.normalFogLayer || !(s.intensity > 0.0f))
+bool rain_fog(RainFog* fog) {
+	// A captured set always has a start; zero means none has been read yet.
+	if (!s.open || !s.normalFogLayer || !(s.normalFog.values[1] > 0.0f))
 		return false;
-	fogInfo(s.intensity, wet);
-	fogInfo(0.0f, dry);
+	fogInfo(s.intensity, fog);
 	return true;
 }
 
@@ -964,14 +988,14 @@ float rain_fog_visibility(const RainFog* f, float z) {
 }
 
 void rain_describe(char* out, int size) {
-	RainFog wet = { 0.0f, 1.0f }, dry = { 0.0f, 1.0f };
-	const bool fog = rain_fog(&wet, &dry);
+	RainFog fi = { 0.0f, 1.0f };
+	const bool fog = rain_fog(&fi);
 	snprintf(out, (size_t)size,
 		"rain: intensity %.2f (want %.2f, front %.2f, set %d) damp %.2f drops %d/%d "
 		"drawn %d cover car %d ahead %d wind %.2f,%.2f fog %s start %.0f floor %.2f "
-		"(dry %.0f %.2f) lens %d/%d drawn %d%s",
+		"lens %d/%d drawn %d%s",
 		s.intensity, s.desired, s.wave, s.rainSet, s.damp, s.count[0], s.active,
 		s.lastQuads, s.coverCar, s.coverAhead, s.wind[0], s.wind[1], fog ? "on" : "off",
-		wet.start, wet.floor, dry.start, dry.floor, s.lensCount, LENS_DROPS, s.lensDrawn,
+		fi.start, fi.floor, s.lensCount, LENS_DROPS, s.lensDrawn,
 		s.lensOk ? "" : " (no RAINDROPPC)");
 }

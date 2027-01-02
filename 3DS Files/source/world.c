@@ -6,6 +6,7 @@
 // bank, the loader thread, committing and dropping sections, the visibility lists
 // and streaming order, world_update(), drawing, and collision.
 #include "world.h"
+#include "edition.h"
 #include "lz4dec.h"
 
 #include <stdio.h>
@@ -79,13 +80,16 @@
 // LOAD keeps the ring of neighbours around the car up, and the gap to DROP is
 // the hysteresis: without it, standing on a boundary re-reads two sections off
 // the SD card every other frame.
+#if NFS_O3DS   // the shorter street of the Old 3DS edition
+#define LOAD_RADIUS  170.0f
+#define DROP_RADIUS  280.0f
+#else
 #define LOAD_RADIUS  260.0f
 #define DROP_RADIUS  420.0f
-// Beyond this a section is not drawn: by here the fog (WORLD_FOG_DENSITY,
-// main.c) has already turned it the colour of the horizon, so move the two
-// together. Must stay inside DROP_RADIUS, or the pager drops sections the drawer
-// still wants.
-#define DRAW_RADIUS  400.0f
+#endif
+// Beyond this a section is not drawn. Must stay inside DROP_RADIUS, or the
+// pager drops sections the drawer still wants.
+#define DRAW_RADIUS  (NFS_O3DS ? 260.0f : 400.0f)
 
 // Which level of detail a prop is drawn at is retail's own choice, made per
 // instance every frame from its size on screen (Speed.elf DrawAScenery
@@ -146,16 +150,17 @@ static int s_instLooks = 0;
 // First, what is allocated later while the world stays resident: the pause, map
 // and SMS screens' texture packs (up to about 13 MB, and the pause screen is the
 // only way out of the world, so it must not fail), and slack for fragmentation.
-#define WORLD_LINEAR_RESERVE  (16u * 1024 * 1024)
+// The Old 3DS edition's packs are an eighth of that (texpack.c).
+#define WORLD_LINEAR_RESERVE  ((NFS_O3DS ? 8u : 16u) * 1024 * 1024)
 // Second, what worldEnter() loads after world_open() and keeps while driving: the
 // car and sim, the HUD, engage, sky and shadow, and the opponents' cars or the
 // free-roam markers. Measured at about 4.4 MB. Too small a reserve shows up as a
 // pause menu that does not open.
-#define WORLD_IN_WORLD_RESERVE ( 5u * 1024 * 1024)
+#define WORLD_IN_WORLD_RESERVE ((NFS_O3DS ? 7u : 5u) * 1024 * 1024)
 // The fallback when the measured budget comes out too small to trust: a third of
 // the linear heap, or 16 MB.
 #define WORLD_BUDGET_DIVISOR 3
-#define WORLD_BUDGET_FALLBACK (16u * 1024 * 1024)
+#define WORLD_BUDGET_FALLBACK ((NFS_O3DS ? 9u : 16u) * 1024 * 1024)
 // The radius pager's cap on street sections, and the number the texture level is
 // sized for. The far scenery is not counted.
 #define WORLD_MAX_RESIDENT 20
@@ -189,7 +194,7 @@ static int s_instLooks = 0;
 // yet. The lists of the drivable sections touching the car's, and of the one
 // STREAM_AHEAD_S ahead, are read as well, into memory nothing wanted needs, and
 // only up to STREAM_KEEP_PCT of the budget.
-#define STREAM_AHEAD_S       3.0f
+#define STREAM_AHEAD_S       (NFS_O3DS ? 5.0f : 3.0f)   // its loads take longer
 #define STREAM_AHEAD_CAP     250.0f
 #define STREAM_NEIGHBOUR_GAP 4.0f      // m between two outlines that still touch
 // Unwanted sections stay resident until a load needs their memory (SwitchZones
@@ -530,6 +535,15 @@ typedef struct {
 	u32   numNeigh;      // outlines touch this one's
 } VisRegion;
 
+#define ANIM_KEPT 8
+// The city sections that hold career barriers, over all the stages.
+static const char* const kGateSections[] = {
+	"C4", "F22", "F30", "F31", "G24", "I24", "I26", "I37", "N36", "Q31", "Q38", "R9", "R13", "R30",
+};
+#define GATE_SECTIONS ((int)(sizeof(kGateSections) / sizeof(kGateSections[0])))
+#define GATE_TEXTURES 4   // they use two
+#define GATE_BATCHES  16  // the most one section may hold
+
 struct World {
 	char          dir[320];
 	int           count;
@@ -538,6 +552,8 @@ struct World {
 	float         bbmax[3];
 	int           resident;
 	int           residentNear;   // excludes the pinned far scenery
+	int           animCount;      // SECTION_ANIM sections, the first ANIM_KEPT in animAt
+	u16           animAt[ANIM_KEPT];
 	u32           residentBytes;
 	u32           budget;
 
@@ -596,6 +612,17 @@ struct World {
 	// WORLD.NFSG, which hides every tagged batch.
 	Scenery*      scenery;
 	u8            sceneryOn[SCENERY_SET_BYTES];
+	// The career's barriers from another set, for a city whose own scenery has none
+	// (world_set_gates_dir()): one model per section that holds some.
+	char          gatesDir[320];
+	int           gatesStage;      // the career stage they were read for, -1 for none
+	int           gateCount;
+	struct {
+		Model3D* model;
+		float    lo[3], hi[3];
+	}             gates[GATE_SECTIONS];
+	C3D_Tex       gateTex[GATE_TEXTURES];
+	C3D_Tex*      gateTexPtr[GATE_TEXTURES];   // the slots that loaded, else NULL
 	bool          backwards;   // the race runs in reverse: its barriers mirrored
 
 	Loader        ld;
@@ -773,6 +800,13 @@ static u32 computeTexBaseLevel(const World* w, u32 payloadBytes) {
 		geom += (nearBytes / (u32)nearCount) * WORLD_MAX_RESIDENT;
 
 	u64 allowed = (u64)w->budget * BUDGET_HEADROOM_PCT / 100;
+	// The Old 3DS edition's budget never holds the projection, which is for the New
+	// 3DS's longer street. Half size fits: world_vram_tick() moves most of it to VRAM.
+	if (NFS_O3DS) {
+		wlog("world: tex base level 1 (geometry projection %u KB, %u KB allowed)",
+		     (u32)(geom >> 10), (u32)(allowed >> 10));
+		return 1;
+	}
 	if (geom >= allowed) {
 		// No room for the bank at all at any level. Take the smallest one and
 		// let the pager's own budget check throttle residency; dropping mip
@@ -1891,7 +1925,7 @@ static void loaderStart(World* w) {
 	prio += 1;
 	if (prio > 0x3F)
 		prio = 0x3F;
-	L->thread = threadCreate(loaderThread, L, 16 * 1024, prio, 2, false);
+	L->thread = threadCreate(loaderThread, L, 16 * 1024, prio, EDITION_WORKER_CORE, false);
 	if (!L->thread) {
 		L->thread = threadCreate(loaderThread, L, 16 * 1024, prio, -1, false);
 		wlog("world: core 2 refused the loader thread -- it shares the main thread's core");
@@ -1999,6 +2033,233 @@ static void releaseSectionTextures(World* w, WorldSection* s) {
 	s->texSlots = NULL;
 }
 
+// ------------------------------------------------------------- career barriers
+//
+// With the Extra Roads option the city's roads and scenery come from a race set, which
+// has no career barriers. They are read from the city's own set instead: only the
+// batches tagged with the stage's group, made into small models world_draw() adds.
+
+static char s_gatesDir[320];
+
+void world_set_gates_dir(const char* dirPath) {
+	snprintf(s_gatesDir, sizeof(s_gatesDir), "%s", dirPath ? dirPath : "");
+	topo_set_gates_dir(dirPath);
+}
+
+static void gatesFree(World* w) {
+	for (int i = 0; i < w->gateCount; i++)
+		model3d_free(w->gates[i].model);
+	w->gateCount = 0;
+	for (int i = 0; i < GATE_TEXTURES; i++) {
+		if (w->gateTexPtr[i])
+			C3D_TexDelete(&w->gateTex[i]);
+		w->gateTexPtr[i] = NULL;
+	}
+}
+
+// Reads `n` bytes at `off`, decoding them to `raw` bytes. NULL on any problem.
+static u8* gatePiece(FILE* f, u8 codec, u32 off, u32 n, u32 raw) {
+	u8* c = (u8*)malloc(n ? n : 1);
+	u8* r = (u8*)malloc(raw ? raw : 1);
+	const bool ok = c && r && fseek(f, (long)off, SEEK_SET) == 0 && fread(c, 1, n, f) == n &&
+		arcDecode(codec, c, n, r, raw);
+	free(c);
+	if (!ok) {
+		free(r);
+		r = NULL;
+	}
+	return r;
+}
+
+static u16 rd16(const u8* p, u32 off) {
+	return (u16)(p[off] | (p[off + 1] << 8));
+}
+
+// Loads texture `hash` from the archive `f` into slot `k`. `a` is the archive's header.
+static bool gateTexture(World* w, FILE* f, const u8* a, u32 hash, int k) {
+	const u32 n = rd32(a, 0x0c);
+	u8* recs = (u8*)malloc((size_t)n * BANK_REC);
+	bool ok = recs && fseek(f, (long)(rd32(a, 0x1c) + BANK_HDR), SEEK_SET) == 0 &&
+		fread(recs, BANK_REC, n, f) == n;
+	u32 i = 0;
+	while (ok && i < n && rd32(recs, i * BANK_REC) != hash)
+		i++;
+	ok = ok && i < n;
+	u8 r[BANK_REC], e[ARC_TEX];
+	if (ok)
+		memcpy(r, recs + i * BANK_REC, BANK_REC);
+	free(recs);
+	if (!ok || fseek(f, (long)(rd32(a, 0x18) + i * ARC_TEX), SEEK_SET) != 0 ||
+	    fread(e, 1, ARC_TEX, f) != ARC_TEX)
+		return false;
+	const u32 bytes = rd32(r, 0x10);
+	C3D_TexInitParams p = { rd16(r, 4), rd16(r, 6), (u8)rd16(r, 0x14), bankGpuFmt(rd16(r, 8)),
+		GPU_TEX_2D, false };
+	C3D_Tex* t = &w->gateTex[k];
+	if (!C3D_TexInitWithParams(t, NULL, p))
+		return false;
+	u32 room = 0;
+	C3D_TexGetImagePtr(t, t->data, -1, &room);
+	if (bytes > room || rd32(e, 8) != bytes || !arcReadTexture(f, e[0x0c], rd32(e, 0), rd32(e, 4),
+			bytes, 0, t->data, bytes)) {
+		C3D_TexDelete(t);
+		return false;
+	}
+	C3D_TexFlush(t);
+	C3D_TexSetFilter(t, s_texFilter, s_texFilter);
+	if (p.maxLevel)
+		C3D_TexSetFilterMipmap(t, GPU_LINEAR);
+	C3D_TexSetWrap(t, GPU_REPEAT, GPU_REPEAT);
+	w->gateTexPtr[k] = t;
+	return true;
+}
+
+// Makes one section's barriers into a model. `e` is the section's entry in the archive,
+// `hashes` the textures found so far.
+static void gateSection(World* w, FILE* f, const u8* e, const Scenery* sc, const char* group,
+		u32 hashes[GATE_TEXTURES]) {
+	u32 comp[3], raw[3], off[3], at = rd32(e, 0);
+	for (int k = 0; k < 3; k++) {
+		comp[k] = rd32(e, 0x10 + k * 4);
+		raw[k] = rd32(e, 0x20 + k * 4);
+		off[k] = at;
+		at += comp[k];
+	}
+	const u8 codec = e[0x0c];
+	u8* t = at > rd32(e, 0) && e[0x0d] == 4 && raw[0] >= MODEL3D_HDR_BYTES
+		? gatePiece(f, codec, off[0], comp[0], raw[0]) : NULL;
+	if (!t)
+		return;
+	const u32 nTex = rd32(t, 8), nBatch = rd32(t, 0x0c);
+	struct { u32 first, count; int tex; } b[GATE_BATCHES];
+	int nb = 0;
+	u32 total = 0;
+	if (MODEL3D_HDR_BYTES + (u64)(nTex + nBatch) * 16 <= raw[0])
+		for (u32 i = 0; i < nBatch && nb < GATE_BATCHES; i++) {
+			const u8* r = t + MODEL3D_HDR_BYTES + (nTex + i) * 16;
+			const u32 tex = rd32(r, 8);
+			if (!scenery_set_has(sc, (rd32(r, 12) >> 16) & 0xFFFu, group) || tex >= nTex)
+				continue;
+			const u32 hash = rd32(t, MODEL3D_HDR_BYTES + tex * 16);
+			int k = 0;
+			while (k < GATE_TEXTURES && hashes[k] && hashes[k] != hash)
+				k++;
+			if (k == GATE_TEXTURES)
+				continue;
+			hashes[k] = hash;
+			b[nb].first = rd32(r, 0);
+			b[nb].count = rd32(r, 4);
+			b[nb].tex = k;
+			total += b[nb++].count;
+		}
+	u16* idx = nb ? (u16*)gatePiece(f, codec, off[2], comp[2], raw[2]) : NULL;
+	float* verts = idx ? (float*)gatePiece(f, codec, off[1], comp[1], raw[1]) : NULL;
+	// A .nfsc of its own: the header, the textures, the batches, then a vertex for every
+	// index, which costs nothing at this size.
+	const u32 oBatch = MODEL3D_HDR_BYTES + GATE_TEXTURES * 16, oVert = oBatch + (u32)nb * 16;
+	const u32 oIdx = oVert + total * MODEL3D_VERTEX_BYTES;
+	const u32 size = (oIdx + total * 2 + 3u) & ~3u;
+	u8* m = verts && total <= 0xFFFF && w->gateCount < GATE_SECTIONS ? (u8*)calloc(1, size) : NULL;
+	if (m) {
+		memcpy(m, t, MODEL3D_HDR_BYTES);
+		u32* h = (u32*)m;
+		h[2] = GATE_TEXTURES;
+		h[3] = (u32)nb;
+		h[4] = h[5] = total;
+		h[12] = size;    // no textures of its own, one level of detail
+		h[13] = h[15] = 0;
+		float* lo = w->gates[w->gateCount].lo;
+		float* hi = w->gates[w->gateCount].hi;
+		for (int k = 0; k < 3; k++) {
+			lo[k] = 1e9f;
+			hi[k] = -1e9f;
+		}
+		u32 n = 0;
+		bool ok = true;
+		for (int i = 0; i < nb; i++) {
+			u32* d = (u32*)(m + oBatch + (u32)i * 16);
+			d[0] = n;
+			d[1] = b[i].count;
+			d[2] = (u32)b[i].tex;
+			for (u32 j = 0; j < b[i].count && ok; j++, n++) {
+				const u32 at2 = b[i].first + j;
+				ok = at2 < raw[2] / 2 && idx[at2] < raw[1] / MODEL3D_VERTEX_BYTES;
+				if (!ok)
+					break;
+				const float* v = verts + (u32)idx[at2] * (MODEL3D_VERTEX_BYTES / 4);
+				memcpy(m + oVert + n * MODEL3D_VERTEX_BYTES, v, MODEL3D_VERTEX_BYTES);
+				((u16*)(m + oIdx))[n] = (u16)n;
+				for (int k = 0; k < 3; k++) {
+					lo[k] = fminf(lo[k], v[k]);
+					hi[k] = fmaxf(hi[k], v[k]);
+				}
+			}
+		}
+		// The material words come with the texture entries.
+		for (u32 i = 0; i < nTex; i++)
+			for (int k = 0; k < GATE_TEXTURES; k++)
+				if (hashes[k] && rd32(t, MODEL3D_HDR_BYTES + i * 16) == hashes[k])
+					memcpy(m + MODEL3D_HDR_BYTES + k * 16, t + MODEL3D_HDR_BYTES + i * 16, 16);
+		memcpy(m + 0x18, lo, 12);
+		memcpy(m + 0x24, hi, 12);
+		Model3D* model = ok ? model3d_from_memory(m, size) : NULL;
+		if (model) {
+			model3d_set_textures(model, w->gateTexPtr);
+			w->gates[w->gateCount++].model = model;
+		}
+	}
+	free(m);
+	free(verts);
+	free(idx);
+	free(t);
+}
+
+// Reads the barriers of career stage `stage`, -1 for none. Part of world_set_groups().
+static void gatesLoad(World* w, int stage) {
+	if (!w->gatesDir[0] || stage == w->gatesStage)
+		return;
+	const u64 t0 = svcGetSystemTick();
+	gatesFree(w);
+	w->gatesStage = stage;
+	if (stage < 0)
+		return;
+	char path[400], group[32];
+	snprintf(group, sizeof(group), "BARRIERS_CAREER%d", stage);
+	Scenery* sc = scenery_open(w->gatesDir);
+	snprintf(path, sizeof(path), "%s/%s", w->gatesDir, WORLD_INDEX);
+	FILE* fx = fopen(path, "rb");
+	snprintf(path, sizeof(path), "%s/%s", w->gatesDir, WORLD_ARCHIVE);
+	FILE* f = fopen(path, "rb");
+	u8 x[WORLD_HDR], a[ARC_HDR];
+	u32 hashes[GATE_TEXTURES] = { 0 };
+	if (sc && fx && f && fread(x, 1, WORLD_HDR, fx) == WORLD_HDR && rd32(x, 0) == WORLD_MAGIC &&
+	    fread(a, 1, ARC_HDR, f) == ARC_HDR && rd32(a, 0) == ARC_MAGIC &&
+	    rd32(a, 4) == ARC_VERSION && rd32(a, 8) == rd32(x, 8) && rd32(a, 0x0c) <= BANK_MAX_TEX) {
+		const u32 n = rd32(x, 8);
+		for (u32 i = 0; i < n; i++) {
+			u8 r[WORLD_REC], e[ARC_SEC];
+			if (fread(r, 1, WORLD_REC, fx) != WORLD_REC)
+				break;
+			bool holds = false;
+			for (int k = 0; k < GATE_SECTIONS; k++)
+				holds |= strncmp((const char*)r, kGateSections[k], WORLD_NAME_LEN) == 0;
+			if (holds && fseek(f, (long)(rd32(a, 0x14) + i * ARC_SEC), SEEK_SET) == 0 &&
+			    fread(e, 1, ARC_SEC, f) == ARC_SEC && rd32(e, 0))
+				gateSection(w, f, e, sc, group, hashes);
+		}
+		for (int k = 0; k < GATE_TEXTURES; k++)
+			if (hashes[k] && !gateTexture(w, f, a, hashes[k], k))
+				wlog("world: career barrier texture %08x did not load", (unsigned)hashes[k]);
+	}
+	if (fx)
+		fclose(fx);
+	if (f)
+		fclose(f);
+	scenery_close(sc);
+	wlog("world: %s in %d section(s), read in %.0f ms from %s", group, w->gateCount,
+		(double)(svcGetSystemTick() - t0) * 1000.0 / (double)SYSCLOCK_ARM11, w->gatesDir);
+}
+
 static int sectionNumber(const char* name);
 #define VIS_MAX_NUMBER    2700u   /* letters A..Z, n < 100 */
 
@@ -2050,6 +2311,8 @@ World* world_open(const char* dirPath) {
 		return NULL;
 	}
 	snprintf(w->dir, sizeof(w->dir), "%s", dirPath);
+	snprintf(w->gatesDir, sizeof(w->gatesDir), "%s", s_gatesDir);
+	w->gatesStage = -1;
 	w->count  = (int)n;
 	// "No drivable section yet", which world_draw() reads as "draw everything
 	// resident". calloc's 0 would be a real index.
@@ -2079,6 +2342,11 @@ World* world_open(const char* dirPath) {
 			s->coremax[k] = rdf32(r, 0x4c + k * 4);
 		}
 		s->flags = rd32(r, 0x58);
+		if (s->flags & SECTION_ANIM) {
+			if (w->animCount < ANIM_KEPT)
+				w->animAt[w->animCount] = (u16)i;
+			w->animCount++;
+		}
 		if (!(s->flags & SECTION_FAR) && s->numVerts && s->numIdx &&
 		    s->memBytes > w->runTarget)
 			w->runTarget = s->memBytes;
@@ -2142,6 +2410,7 @@ void world_close(World* w) {
 		releaseSectionTextures(w, &w->secs[i]);
 		model3d_free(w->secs[i].model);
 	}
+	gatesFree(w);
 	bankClose(w);
 	arcClose(w);
 	if (arena_active()) {
@@ -2210,27 +2479,16 @@ int world_instance_lod(const World* w, int number, const float pos[3], u32* seri
 
 Model3D* world_anim_part(const World* w, int part, u32* serial) {
 	*serial = 0;
-	if (!w)
+	if (!w || part < 0 || part >= w->animCount || part >= ANIM_KEPT)
 		return NULL;
-	for (int i = 0; i < w->count; i++) {
-		if (!(w->secs[i].flags & SECTION_ANIM))
-			continue;
-		if (part-- > 0)
-			continue;
-		if (!w->secs[i].model)
-			return NULL;
-		*serial = w->secs[i].serial;
-		return w->secs[i].model;
-	}
-	return NULL;
+	const WorldSection* s = &w->secs[w->animAt[part]];
+	if (s->model)
+		*serial = s->serial;
+	return s->model;
 }
 
 int world_anim_parts(const World* w) {
-	int n = 0;
-	for (int i = 0; w && i < w->count; i++)
-		if (w->secs[i].flags & SECTION_ANIM)
-			n++;
-	return n;
+	return w ? w->animCount : 0;
 }
 
 void world_set_prop_draw(WorldPropDraw fn, void* ud) {
@@ -2256,6 +2514,7 @@ void world_set_groups(World* w, int trackId, int careerStage,
 	topo_set_groups(w->topo, trackId, careerStage);
 	scenery_set_groups(w->scenery, trackId, careerStage, hasCareerCar, reverse,
 		w->sceneryOn);
+	gatesLoad(w, careerStage);
 	// Mirror the barriers' arrow panels for a reversed race, as retail's
 	// ReflipAllSceneryOnBackwardsTrack; a section still loading is turned as it is
 	// handed over.
@@ -3319,6 +3578,32 @@ static int streamVictim(const World* w, bool forWanted, const float pos[3]) {
 	return v;
 }
 
+// The Old 3DS's budget does not always hold every wanted section, and a building close
+// ahead would wait for one far behind the car. This is the wanted section `best` may
+// replace, or -1: the last in loading order, if it is well past `best` in it and not near
+// the car.
+#define STREAM_SWAP_RATIO  1.5f
+#define STREAM_SWAP_GAP    40.0f    // m
+#define STREAM_SWAP_NEAR   100.0f   // m
+static int streamFarther(const World* w, int best, const float pos[3]) {
+	if (!NFS_O3DS || w->secs[best].tier != STREAM_WANTED)
+		return -1;
+	float worst = streamRank(w, &w->secs[best], pos, NULL) * STREAM_SWAP_RATIO + STREAM_SWAP_GAP;
+	int v = -1;
+	for (int i = 0; i < w->count; i++) {
+		const WorldSection* s = &w->secs[i];
+		if (!s->model || (s->flags & (SECTION_FAR | SECTION_ANIM)) || s->tier != STREAM_WANTED ||
+				distSqToBox(s, pos) < STREAM_SWAP_NEAR * STREAM_SWAP_NEAR)
+			continue;
+		const float d = streamRank(w, s, pos, NULL);
+		if (d > worst) {
+			worst = d;
+			v = i;
+		}
+	}
+	return v;
+}
+
 // Lowers the budget after a load ran out of memory while inside it, because the heap
 // it was sized from has less in it now, or is too broken up. It comes down to just
 // under what the world holds, so the retry evicts what nobody wants. Never below half
@@ -3345,7 +3630,9 @@ static bool streamMakeRoom(World* w, int best, const float pos[3], bool* changed
 	const bool wanted = c->tier == STREAM_WANTED;
 	const u32 limit = wanted ? w->budget : streamCeiling(w);
 	while (w->residentBytes + w->bankBytes + c->memBytes > limit) {
-		const int v = streamVictim(w, wanted, pos);
+		int v = streamVictim(w, wanted, pos);
+		if (v < 0)
+			v = streamFarther(w, best, pos);
 		if (v < 0) {
 			if (wanted && !w->streamFull) {
 				w->streamFull = true;
@@ -3484,7 +3771,8 @@ static void streamTidy(World* w) {
 // allowed section opens the longest run. `mayEvict` is false for the radius pager,
 // whose sections carry no tiers to judge by. False when this frame makes no room; it
 // may still be making it.
-static bool streamMakeFit(World* w, int best, bool mayEvict, bool* changed) {
+static bool streamMakeFit(World* w, int best, const float pos[3], bool mayEvict,
+		bool* changed) {
 	if (!arena_active())
 		return true;
 	const WorldSection* c = &w->secs[best];
@@ -3555,6 +3843,8 @@ static bool streamMakeFit(World* w, int best, bool mayEvict, bool* changed) {
 					}
 				}
 			}
+			if (v < 0)
+				v = streamFarther(w, best, pos);
 		}
 		if (v < 0) {
 			if (wanted && !w->streamFull) {
@@ -3583,6 +3873,29 @@ static bool loaderQuick(World* w) {
 		return false;
 	for (int k = 0; k < LOADER_QUICK_POLLS && L->busy; k++) {
 		svcSleepThread(LOADER_QUICK_NS);
+		if (LightEvent_TryWait(&L->done)) {
+			L->busy = false;
+			return advanceLoad(w);
+		}
+	}
+	return false;
+}
+
+// The Old 3DS's loader shares the game's core, one priority step below it, and a busy
+// frame leaves it nothing. While a section is on its way the main thread steps aside for
+// this long each frame, and longer for one that is late or belongs in the street now.
+#define LOADER_SHARE_MS      5
+#define LOADER_SHARE_LATE_MS 10
+#define LOADER_LATE_MS       1000
+static bool loaderShare(World* w) {
+	Loader* L = &w->ld;
+	if (!NFS_O3DS || !L->thread)
+		return false;
+	const bool late = w->holeStart || w->secs[L->sec].tier == STREAM_WANTED ||
+		svcGetSystemTick() - L->submitTick > (u64)LOADER_LATE_MS * (SYSCLOCK_ARM11 / 1000);
+	const int ms = late ? LOADER_SHARE_LATE_MS : LOADER_SHARE_MS;
+	for (int k = 0; k < ms; k++) {
+		svcSleepThread(1000000LL);
 		if (LightEvent_TryWait(&L->done)) {
 			L->busy = false;
 			return advanceLoad(w);
@@ -3639,7 +3952,7 @@ bool world_update(World* w, const float pos[3], const float vel[3]) {
 			// The main thread is free while the worker reads: put the free
 			// run back now, away from the in-flight section's blocks.
 			streamTidy(w);
-			return changed;
+			return loaderShare(w) || changed;
 		}
 		L->busy = false;
 		if (advanceLoad(w))
@@ -3658,7 +3971,7 @@ bool world_update(World* w, const float pos[3], const float vel[3]) {
 		if (next < 0)
 			streamTidy(w);
 		else if (streamMakeRoom(w, next, pos, &changed) &&
-		         streamMakeFit(w, next, true, &changed)) {
+		         streamMakeFit(w, next, pos, true, &changed)) {
 			submitSection(w, next);
 			if (loaderQuick(w))
 				changed = true;
@@ -3710,7 +4023,7 @@ bool world_update(World* w, const float pos[3], const float vel[3]) {
 		dropSection(w, worst);
 		changed = true;
 	}
-	if (!streamMakeFit(w, best, false, &changed))
+	if (!streamMakeFit(w, best, pos, false, &changed))
 		return changed;
 
 	submitSection(w, best);
@@ -3833,13 +4146,17 @@ void world_retarget(World* w, const float pos[3]) {
 
 // ------------------------------------------------------------- the frustum
 //
-// The four side planes of the view, straight out of the view-projection matrix: a point
-// is inside when x+w, w-x, y+w and w-y are all >= 0, and each of those is a row sum of
-// the matrix. Near and far are left to the draw radius. The screen's 90-degree
-// rotation is already in the matrix.
+// The four side planes of the view and its far one, straight out of the view-projection
+// matrix: a point is inside when x+w, w-x, y+w, w-y and -z are all >= 0, and each of
+// those is a row sum of the matrix. The draw radius does not bound far scenery, and the
+// GPU drops what is past the far plane only after running its vertices. Near is not
+// tested. The screen's 90-degree rotation is already in the matrix.
 typedef struct {
-	float p[4][4];
+	float p[MODEL3D_CULL_PLANES][4];
+	int n;   // how many of them are tested
 } Frustum;
+// Kept past the far plane, in clip z, for the GPU's shorter floats.
+#define FAR_SLACK 0.05f
 
 static void frustumFromVp(const C3D_Mtx* vp, Frustum* f) {
 	const C3D_FVec* r = vp->r;
@@ -3851,12 +4168,17 @@ static void frustumFromVp(const C3D_Mtx* vp, Frustum* f) {
 		f->p[k][2] = r[3].z + s * row->z;
 		f->p[k][3] = r[3].w + s * row->w;
 	}
+	f->p[4][0] = -r[2].x;
+	f->p[4][1] = -r[2].y;
+	f->p[4][2] = -r[2].z;
+	f->p[4][3] = -r[2].w + FAR_SLACK;
+	f->n = MODEL3D_CULL_PLANES;
 }
 
 // Conservative: rejects only when the box's most-positive corner is still on
 // the wrong side of a plane, so a box that straddles the edge is kept.
 static bool aabbOutside(const Frustum* f, const float lo[3], const float hi[3]) {
-	for (int k = 0; k < 4; k++) {
+	for (int k = 0; k < f->n; k++) {
 		const float* p = f->p[k];
 		const float x = (p[0] >= 0.0f) ? hi[0] : lo[0];
 		const float y = (p[1] >= 0.0f) ? hi[1] : lo[1];
@@ -3919,51 +4241,60 @@ void world_set_lod_view(const World* w, const float eye[3], const float fwd[3],
 #define CAR_LOD_RADIUS 3.0f
 // The size a car must keep to stay at levels A..D (CarBodyLodSwapSize, 0x8033f0a0).
 static const int kCarLodSwap[4] = { 120, 45, 20, 0 };
-int world_car_pixels(const World* w, const float pos[3]) {
-	(void)w;
+static float carPixels(const float pos[3]) {
 	if (!s_lodViewSet || !pos)
-		return 0;
+		return 0.0f;
 	const float R = CAR_LOD_RADIUS;
 	const float vx = pos[0] - s_lodViewEye[0];
 	const float vy = pos[1] - s_lodViewEye[1];
 	const float vz = pos[2] - s_lodViewEye[2];
 	// fcmpu + bge: a NaN falls through to "behind" as well.
-	int P = 0;
+	float P = 0.0f;
 	if (vx * s_lodViewFwd[0] + vy * s_lodViewFwd[1] + vz * s_lodViewFwd[2] >= -R) {
 		const float d2 = vx * vx + vy * vy + vz * vz;
 		const float d = d2 > 5.0e-11f ? sqrtf(d2) : 0.0f;
 		const float dr = d - R;
-		P = (int)(dr > R * 0.5f ? R * s_lodViewH / dr : s_lodViewH + s_lodViewH);
+		P = dr > R * 0.5f ? R * s_lodViewH / dr : s_lodViewH + s_lodViewH;
 	}
 	return P;
 }
 
-// A car's level of detail: steps down from `minLod` while it is under that level's swap
-// size, and -1 (not drawn) at 3 pixels or fewer (CarRenderInfo::Render, 0x80239018).
-int world_car_lod(const World* w, const float pos[3], int minLod) {
-	if (!s_lodViewSet || s_dbgNearLod || !pos)
-		return minLod;
-	const int P = world_car_pixels(w, pos);
+int world_car_pixels(const World* w, const float pos[3]) {
+	(void)w;
+	return (int)carPixels(pos);
+}
+
+// How far below a swap size a car keeps the level it has, so one holding its distance does
+// not flick between two. Old 3DS edition only, whose gloss stops at a level.
+#define CAR_LOD_KEEP 0.9f
+static int pickCarLod(const int swap[4], const float pos[3], int minLod, int was) {
+	const float size = carPixels(pos);
+	const int P = (int)size;
 	if (P <= 3)
 		return -1;
 	int lod = minLod;
-	while (lod < 3 && P < kCarLodSwap[lod])
+	while (lod < 3 && P < swap[lod] &&
+	       !(NFS_O3DS && was >= 0 && was <= lod && size >= (float)swap[lod] * CAR_LOD_KEEP))
 		lod++;
 	return lod;
 }
 
-// PORT: traffic's own swap sizes, each one step further out than retail's.
-static const int kTrafficLodSwap[4] = { 45, 20, 8, 0 };
-int world_traffic_lod(const World* w, const float pos[3], int minLod) {
+// A car's level of detail: steps down from `minLod` while it is under that level's swap
+// size, and -1 (not drawn) at 3 pixels or fewer (CarRenderInfo::Render, 0x80239018).
+int world_car_lod(const World* w, const float pos[3], int minLod, int was) {
+	(void)w;
 	if (!s_lodViewSet || s_dbgNearLod || !pos)
 		return minLod;
-	const int P = world_car_pixels(w, pos);
-	if (P <= 3)
-		return -1;
-	int lod = minLod;
-	while (lod < 3 && P < kTrafficLodSwap[lod])
-		lod++;
-	return lod;
+	return pickCarLod(kCarLodSwap, pos, minLod, was);
+}
+
+// PORT: traffic's own swap sizes, each one step further out than retail's.
+static const int kTrafficLodSwap[4] = { 45, 20, 8, 0 };
+int world_traffic_lod(const World* w, const float pos[3], int minLod, int was) {
+	(void)w;
+	if (!s_lodViewSet || s_dbgNearLod || !pos)
+		return minLod;
+	return pickCarLod(kTrafficLodSwap, pos, minLod, was);
 }
 
 float world_traffic_lod_c_fade(const World* w, const float pos[3]) {
@@ -4005,8 +4336,15 @@ void world_drawn_submitted(const World* w, u32* outCalls, u32* outTris) {
 // The clears, KICK_MAX kicks (the env map's and the reflection's count too),
 // world_draw()'s first for each eye, the light trails' and the smear's copies, the last
 // list and the transfers come to about 24.
+// The Old 3DS edition kicks seldom: every kick is several calls to the system's GPU
+// service, and there each takes its time from this thread.
+#if NFS_O3DS
+#define KICK_TICKS (SYSCLOCK_ARM11 / 250)    // 4 ms
+#define KICK_MAX   5
+#else
 #define KICK_TICKS (SYSCLOCK_ARM11 / 2000)   // 0.5 ms of recording a list
 #define KICK_MAX   14
+#endif
 
 // citro3d's context (its internal.h). The first member is the gxCmdQueue_s that
 // C3D_Init() binds to GX, which is all a kick needs.
@@ -4140,10 +4478,10 @@ void world_draw(const World* w, const C3D_Mtx* vp, const float pos[3],
 		world_gpu_kick();
 	Frustum fr;
 	frustumFromVp(vp, &fr);
-	// The same four planes the section test below uses, handed down to the per-batch and
+	// The same planes the section test below uses, handed down to the per-batch and
 	// per-cell tests inside each section. They are in world space, so they are cleared
 	// again before anything with a model matrix of its own is drawn.
-	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p);
+	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p, fr.n);
 	// DbgNearLod draws every instance at its A model.
 	if (s_lodViewSet && !s_dbgNearLod)
 		model3d_set_lod_view(s_lodViewEye, s_lodViewFwd, s_lodViewH);
@@ -4164,6 +4502,7 @@ void world_draw(const World* w, const C3D_Mtx* vp, const float pos[3],
 	// Section positions are taken relative to the camera (model3d.h).
 	model3d_set_world_origin(s_lodViewSet ? s_lodViewEye : pos);
 	model3d_beam_defer(true);
+	u32 looks = 0;
 	for (int phase = 0; phase < 2; phase++) {
 		const Model3DPhase ph = phase == 0 ? MODEL3D_PHASE_OPAQUE
 			: MODEL3D_PHASE_BLENDED;
@@ -4197,19 +4536,30 @@ void world_draw(const World* w, const C3D_Mtx* vp, const float pos[3],
 				continue;
 			model3d_draw_scene_lod_phase(s->model, vp, ambient, gain, invGamma,
 				farLod, ph);
-			if (s_gpuKicks && s_kicks < KICK_MAX &&
+			// Reading the clock is a system call: the Old 3DS edition looks less often.
+			if (s_gpuKicks && s_kicks < KICK_MAX && (!NFS_O3DS || !(++looks & 7)) &&
 			    svcGetSystemTick() - s_kickLast >= KICK_TICKS)
 				gpuKick();
 			if (ph != MODEL3D_PHASE_OPAQUE)
 				continue;
 			drawn++;
 		}
+		for (int i = 0; i < w->gateCount; i++) {
+			const float* lo = w->gates[i].lo;
+			const float* hi = w->gates[i].hi;
+			const float dx = fmaxf(fmaxf(lo[0] - pos[0], pos[0] - hi[0]), 0.0f);
+			const float dy = fmaxf(fmaxf(lo[1] - pos[1], pos[1] - hi[1]), 0.0f);
+			if (dx * dx + dy * dy <= DRAW_RADIUS * DRAW_RADIUS && !aabbOutside(&fr, lo, hi) &&
+			    (ph == MODEL3D_PHASE_OPAQUE || model3d_has_blended(w->gates[i].model)))
+				model3d_draw_scene_lod_phase(w->gates[i].model, vp, ambient, gain, invGamma,
+					false, ph);
+		}
 	}
 	model3d_beam_flush(vp);   // no-op when the blended phase flushed it
 	model3d_set_world_origin(NULL);
 	// The props a car knocked loose, each through a matrix of its own, so with the
 	// world-space planes off. The LOD view stays, for each to pick its level.
-	model3d_set_cull_planes(NULL);
+	model3d_set_cull_planes(NULL, 0);
 	if (s_propDraw)
 		s_propDraw(w, vp, ambient, gain, invGamma, s_propDrawUd);
 	model3d_draw_stats(&s_drawnCalls, &s_drawnTris);
@@ -4229,7 +4579,7 @@ u32 world_draw_env(const World* w, const C3D_Mtx* vp, const float eye[3],
 		return 0;
 	Frustum fr;
 	frustumFromVp(vp, &fr);
-	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p);
+	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p, fr.n);
 	model3d_set_lod_view(eye, fwd, 256.0f);
 	model3d_set_env_view(true);
 	model3d_set_world_origin(eye);
@@ -4263,7 +4613,7 @@ u32 world_draw_env(const World* w, const C3D_Mtx* vp, const float eye[3],
 	model3d_draw_stats(&calls1, &tris1);
 	model3d_set_world_origin(NULL);
 	model3d_set_env_view(false);
-	model3d_set_cull_planes(NULL);
+	model3d_set_cull_planes(NULL, 0);
 	model3d_set_lod_view(NULL, NULL, 0.0f);
 	return tris1 - tris0;
 }
@@ -4281,7 +4631,10 @@ u32 world_draw_reflection(const World* w, const C3D_Mtx* vp, const float pos[3],
 		return 0;
 	Frustum fr;
 	frustumFromVp(vp, &fr);
-	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p);
+	// The sides only: the boxes are the real ones and what is drawn is their mirror
+	// images, which are not at the same depth.
+	fr.n = 4;
+	model3d_set_cull_planes(s_dbgNoCull ? NULL : fr.p, fr.n);
 	model3d_set_lod_view(s_lodViewEye, s_lodViewFwd, s_lodViewH);
 	model3d_set_refl_view(vp);
 	model3d_set_world_origin(s_lodViewEye);
@@ -4317,7 +4670,7 @@ u32 world_draw_reflection(const World* w, const C3D_Mtx* vp, const float pos[3],
 	model3d_reflection_stats(&rf1, &mirrors1);
 	model3d_set_world_origin(NULL);
 	model3d_set_refl_view(NULL);
-	model3d_set_cull_planes(NULL);
+	model3d_set_cull_planes(NULL, 0);
 	model3d_set_lod_view(NULL, NULL, 0.0f);
 	if (outMirrors)
 		*outMirrors = mirrors1 - mirrors0;

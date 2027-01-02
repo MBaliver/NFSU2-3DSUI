@@ -34,6 +34,7 @@
 #include <malloc.h>
 #include <unistd.h>
 #include "heapcfg.h"
+#include "edition.h"
 
 // libctru's heap globals, which no installed header declares. The rest of libctru
 // relies on them, so whatever this file allocates must be recorded here exactly:
@@ -52,7 +53,7 @@ extern char* fake_heap_end;
 
 NfsuHeapInfo g_heapInfo;
 
-#define HEAP_WANT   (28u * 1024 * 1024)  // enough for the port's malloc use
+#define HEAP_WANT   ((NFS_O3DS ? 22u : 28u) * 1024 * 1024)  // enough for the port's malloc use
 #define HEAP_MIN    ( 4u * 1024 * 1024)
 #define HEAP_STEP   ( 4u * 1024 * 1024)
 

@@ -33,11 +33,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 from dxt_transcode import decode_dxt, decode_bgra  # noqa: E402
-
-try:
-    from PIL import Image
-except ImportError:
-    Image = None
+from png_write import write_png  # noqa: E402
 
 CONTAINER_TAG = 0xB3300000
 INFO_TAG = 0xB3310000
@@ -362,9 +358,7 @@ def main():
             except Exception as ex:
                 print(f"  skip {base}: {ex}")
                 continue
-            if Image is not None:
-                Image.frombytes("RGBA", (t["width"], t["height"]), rgba).save(
-                    os.path.join(cdir, base + ".png"))
+            write_png(os.path.join(cdir, base + ".png"), t["width"], t["height"], rgba)
             total += 1
     print(f"Decoded {total} textures to {args.out_dir}")
 

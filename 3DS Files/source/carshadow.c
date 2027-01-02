@@ -1,6 +1,7 @@
 // Draws the soft shadow and neon glow under a car, the hull shadow, and two unrelated
 // textured quads that share its state: tire masks and people's shadows. See carshadow.h.
 // The constants are Speed.elf's, each with the address it was read from.
+#include "model3d.h"
 #include "carshadow.h"
 #include "shaders.h"
 
@@ -321,6 +322,8 @@ static ShadowVert* strips(ShadowVert* q, const float v[GRID_VERTS][3],
 	return q;
 }
 
+static bool s_firstPass;   // no draw since beginPasses()
+
 // Draws `nv` vertices with one texture, blended or additive.
 static void drawPass(const C3D_Tex* t, bool additive, ShadowVert* vb, int nv) {
 	BufInfo_Init(C3D_GetBufInfo());
@@ -332,11 +335,15 @@ static void drawPass(const C3D_Tex* t, bool additive, ShadowVert* vb, int nv) {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA,
 			GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
 	C3D_TexBind(0, (C3D_Tex*)t);
+	if (s_firstPass)
+		model3d_draw_prime();
+	s_firstPass = false;
 	C3D_DrawArrays(GPU_TRIANGLES, 0, nv);
 }
 
 // Sets the state all passes here draw under; endPasses() restores what model3d.c expects.
 static void beginPasses(const C3D_Mtx* vp) {
+	s_firstPass = true;
 	C3D_BindProgram(&s_prog);
 	C3D_AttrInfo* ai = C3D_GetAttrInfo();
 	AttrInfo_Init(ai);
@@ -611,6 +618,7 @@ void carshadow_draw_tiremask(const C3D_Tex* tex, const Tex3DS_SubTexture* sub,
 	BufInfo_Add(C3D_GetBufInfo(), vb, sizeof(ShadowVert), 3, 0x210);
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
 	C3D_TexBind(0, (C3D_Tex*)tex);
+	model3d_draw_prime();
 	C3D_DrawArrays(GPU_TRIANGLES, 0, n);
 	C3D_AlphaTest(false, GPU_ALWAYS, 0);
 	endPasses();
@@ -881,6 +889,7 @@ void carshadow_draw_hull(const C3D_Tex* ramp, const Tex3DS_SubTexture* sub,
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA,
 		GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA);
 	C3D_TexBind(0, (C3D_Tex*)ramp);
+	model3d_draw_prime();
 	C3D_DrawElements(GPU_TRIANGLES, ni, C3D_UNSIGNED_SHORT, ib);
 	endPasses();
 }

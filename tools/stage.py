@@ -109,6 +109,10 @@ GROUPS = ["cars", "kits", "carextras", "frontend", "global", "text", "movies", "
           "audio", "music", "speech", "nis", "tracks"]
 
 
+# Which consoles' movies to make: the New 3DS plays .mvd, the Old 3DS .etm.
+CONSOLES = ("both", "n3ds", "o3ds")
+
+
 def movie_name(base):
     """A movie's name in nfsu2data, from its PC file name."""
     # main.c opens psa / thx_logo in lower case, the rest as retail names them.
@@ -321,8 +325,9 @@ def sdata_listing(pc):
     return out
 
 
-def build_plan(pc, gd, tracks=ALL_TRACKS):
-    """Every Step that fills the nfsu2data folder `gd` from the PC install `pc`."""
+def build_plan(pc, gd, tracks=ALL_TRACKS, console="both"):
+    """Every Step that fills the nfsu2data folder `gd` from the PC install `pc`,
+    with the movies of `console` (CONSOLES)."""
     steps = []
     J = os.path.join
     # Each regional car is one .nfsc, .nfsk, .nfsa, .nfss and .nfsv.
@@ -438,9 +443,14 @@ def build_plan(pc, gd, tracks=ALL_TRACKS):
         pack("audio", "wav " + n, [], [m], [J(gd, "audio", n + ".wav")], 1,
              [["ffmpeg", "-v", "error", "-y", "-i", m, "-vn", "-acodec", "pcm_s16le",
                J(gd, "audio", n + ".wav")]])
-    pack("video", "fmv_mvd_pack --all (New 3DS MVD clips; slow)", ["fmv_mvd_pack.py"], [pcp(pc, "MOVIES")],
-         [J(gd, "video", "*.mvd")], len(movies),
-         [py("fmv_mvd_pack.py", "--src", pcp(pc, "MOVIES"), "--out", J(gd, "video"), "--all", "--verify")])
+    if console != "o3ds":
+        pack("video", "fmv_mvd_pack --all (New 3DS MVD clips; slow)", ["fmv_mvd_pack.py"], [pcp(pc, "MOVIES")],
+             [J(gd, "video", "*.mvd")], len(movies),
+             [py("fmv_mvd_pack.py", "--src", pcp(pc, "MOVIES"), "--out", J(gd, "video"), "--all", "--verify")])
+    if console != "n3ds":
+        pack("video", "fmv_etm_pack --all (Old 3DS clips)", ["fmv_etm_pack.py"], [pcp(pc, "MOVIES")],
+             [J(gd, "video", "*.etm")], len(movies),
+             [py("fmv_etm_pack.py", "--src", pcp(pc, "MOVIES"), "--out", J(gd, "video"), "--all")])
 
     fec = pcp(pc, "SOUND", "GLOBAL", "FE_COMMON_MB.abk")
     pack("audio", "fesfx_build FESFX.BIN", ["fesfx_build.py"], [fec], [J(gd, "audio", "FESFX.BIN")], 1,
@@ -713,8 +723,9 @@ def check_install(pc):
 
 
 def stage(pc, gd, only=(), tracks=ALL_TRACKS, force=False, list_only=False, log=print, stop=None,
-          progress=None):
+          progress=None, console="both"):
     """Bring the nfsu2data folder up to date (the default job of this tool).
+    `console` picks whose movies are made; the other console's are left as they are.
     `log` takes each line, `stop` is polled for a cancel, `progress` gets
     (done, total, name). Returns the full plan."""
     missing = check_install(pc)
@@ -752,7 +763,7 @@ def stage(pc, gd, only=(), tracks=ALL_TRACKS, force=False, list_only=False, log=
     if us:
         log("stage: no %s in this install's CARS (only the US PC release has them) -- skipped; "
             "set Region=EU in nfsu2_config.txt, which never shows them" % " / ".join(us))
-    steps = build_plan(pc, gd, tracks)
+    steps = build_plan(pc, gd, tracks, console)
     for g in only:
         if g not in GROUPS:
             raise SystemExit("unknown group '%s' (groups: %s)" % (g, ", ".join(GROUPS)))
@@ -927,6 +938,8 @@ def main(argv=None):
     ap.add_argument("--gamedir", default=default_gamedir(), help="the nfsu2data folder (default: Azahar's)")
     ap.add_argument("--only", default="", help="step groups: " + ", ".join(GROUPS))
     ap.add_argument("--tracks", default=",".join(ALL_TRACKS))
+    ap.add_argument("--console", choices=CONSOLES, default="both",
+                    help="whose movies to make: n3ds (New 3DS), o3ds (Old 3DS, 2DS) or both (default)")
     ap.add_argument("--force", action="store_true", help="run every selected step")
     ap.add_argument("--list", action="store_true", help="print each step's state and run nothing")
     ap.add_argument("--report-extra", action="store_true", help="list files no step makes")
@@ -947,7 +960,8 @@ def main(argv=None):
         if a.mod:
             pack_mod(a.pc, a.gamedir, a.mod, a.mod_name, a.mod_out, keep_work=a.keep_work)
             return None
-        return stage(a.pc, a.gamedir, [g for g in a.only.split(",") if g], tracks, a.force, a.list)
+        return stage(a.pc, a.gamedir, [g for g in a.only.split(",") if g], tracks, a.force, a.list,
+                     console=a.console)
     try:
         steps = run()
     except toolbin.MissingTex3ds as e:

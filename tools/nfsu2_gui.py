@@ -127,12 +127,19 @@ class App:
         s = ttk.LabelFrame(root, text="Set up game data", padding=8)
         s.pack(fill="x", **pad)
         ttk.Label(s, wraplength=600, justify="left", text=(
-            "Makes every file the port reads from the PC install, into the game data folder, the "
-            "New 3DS hardware movies (video/*.mvd) included. Only what is missing or out of date is "
+            "Makes every file the port reads from the PC install, into the game data folder. The "
+            "movies are made for the console you pick; everything else is the same for both. Only what is missing or out of date is "
             "redone, so running it again is quick. The first run takes a long while (the city, the "
             "audio and the movies are large). The Peugeot 106 and the Corsa come only with the "
             "UK/EU PC release: they are packed when the install's CARS folder has them and "
             "skipped when it doesn't.")).pack(anchor="w")
+        con = ttk.Frame(s)
+        con.pack(fill="x", pady=(6, 0))
+        ttk.Label(con, text="Make movies for:").pack(side="left")
+        saved = self.cfg.get("console")
+        self.console = tk.StringVar(value=saved if saved in stage.CONSOLES else "")
+        for text, value in (("New 3DS / New 2DS XL", "n3ds"), ("Old 3DS / 2DS", "o3ds"), ("Both", "both")):
+            ttk.Radiobutton(con, text=text, value=value, variable=self.console).pack(side="left", padx=(8, 0))
         row = ttk.Frame(s)
         row.pack(fill="x", pady=(6, 0))
         self.list_btn = ttk.Button(row, text="Check what is out of date", command=lambda: self.setup(True))
@@ -258,6 +265,8 @@ class App:
         self.cfg.update(pc=self.pc.get(), gamedir=self.gd.get())
         if hasattr(self, "mod"):
             self.cfg.update(mod=self.mod.get(), mod_name=self.mod_name.get())
+        if hasattr(self, "console"):
+            self.cfg.update(console=self.console.get())
         self.cfg.pop("video", None)     # drop an old setting no longer used
         save_settings(self.cfg)
         self.stop_flag = False
@@ -342,9 +351,12 @@ class App:
         self._start(fn, "pack mod " + mod)
 
     def setup(self, list_only):
-        pc, gd = self.pc.get(), self.gd.get()
+        pc, gd, console = self.pc.get(), self.gd.get(), self.console.get()
+        if not console:
+            messagebox.showinfo(TITLE, "Pick the console to make the movies for.")
+            return
         def fn(log, prog):
-            stage.stage(pc, gd, list_only=list_only, log=log, progress=prog,
+            stage.stage(pc, gd, list_only=list_only, log=log, progress=prog, console=console,
                         stop=lambda: self.stop_flag)
             return "Checked." if list_only else "Game data up to date in " + gd
         self._start(fn, ("check " if list_only else "set up ") + gd)

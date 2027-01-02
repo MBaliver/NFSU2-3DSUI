@@ -679,9 +679,64 @@ def load_textures(path, exe_path):
     return out
 
 
+def _pot_side(n, maxdim):
+    """The power of two nearest to n in ratio, from 8 up to maxdim."""
+    p = 8
+    while p * 2 <= maxdim and n * n > p * p * 2:
+        p *= 2
+    return p
+
+
+def _axis_weights(n, m):
+    """For each of m output texels: [(source texel, share)] over n source ones."""
+    out = []
+    for i in range(m):
+        lo, hi = i * n / m, (i + 1) * n / m
+        if hi - lo < 1.0:   # enlarging: blend the two nearest
+            c = (lo + hi) / 2 - 0.5
+            a = min(max(int(c // 1), 0), n - 1)
+            f = min(max(c - a, 0.0), 1.0)
+            out.append([(a, 1.0 - f), (min(a + 1, n - 1), f)])
+        else:
+            out.append([(k, (min(hi, k + 1) - max(lo, k)) / (hi - lo))
+                        for k in range(int(lo), min(n, int(-(-hi // 1))))])
+    return out
+
+
+def _resize_to_pot(rgba, w, h, maxdim):
+    """Resample to the nearest power-of-two size within maxdim. The whole image still
+    fills the texture, so the model's 0..1 mapping stays right."""
+    scale = min(1.0, maxdim / max(w, h))
+    nw, nh = _pot_side(w * scale, maxdim), _pot_side(h * scale, maxdim)
+    cols = _axis_weights(w, nw)
+    dst = bytearray(nw * nh * 4)
+    row_cache = {}
+    for y, rows in enumerate(_axis_weights(h, nh)):
+        acc = [0.0] * (nw * 4)
+        for sy, share in rows:
+            if sy not in row_cache:
+                base = sy * w * 4
+                row_cache[sy] = [sum(rgba[base + sx * 4 + c] * s for sx, s in col)
+                                 for col in cols for c in range(4)]
+            line = row_cache[sy]
+            for i in range(nw * 4):
+                acc[i] += line[i] * share
+        for k in [k for k in row_cache if k < rows[-1][0]]:
+            del row_cache[k]
+        d = y * nw * 4
+        for i in range(nw * 4):
+            dst[d + i] = min(255, int(acc[i] + 0.5))
+    return bytes(dst), nw, nh
+
+
 def box_downscale(rgba, w, h, maxdim):
     """Halve until both dimensions fit maxdim. Straight 2x2 box average --
-    these are small detail maps, nothing here needs a fancy kernel."""
+    these are small detail maps, nothing here needs a fancy kernel.
+
+    The PICA200 only takes power-of-two textures. The game's own all are, but a
+    texture mod's may not be, so those are resampled to one first."""
+    if w & (w - 1) or h & (h - 1):
+        return _resize_to_pot(rgba, w, h, maxdim)
     while w > maxdim or h > maxdim:
         nw, nh = max(1, w // 2), max(1, h // 2)
         dst = bytearray(nw * nh * 4)

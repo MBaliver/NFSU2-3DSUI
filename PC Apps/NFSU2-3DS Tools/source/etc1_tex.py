@@ -83,12 +83,12 @@ def pick_fmt(rgba):
 
 def _tex3ds(rgba, w, h, fmtname, maxlvl):
     """tex3ds's raw chain (header dropped) for `rgba` as `fmtname`."""
-    from PIL import Image
+    from png_write import write_png
     tmp = tempfile.mkdtemp(prefix="etc1_")
     try:
         src = os.path.join(tmp, "in.png")
         out = os.path.join(tmp, "out.bin")
-        Image.frombytes("RGBA", (w, h), rgba).save(src)
+        write_png(src, w, h, rgba)
         cmd = [tex3ds_path(), "-f", fmtname, "-q", "high", "-r", "-z", "none"]
         if maxlvl:
             cmd += ["-m", "box"]

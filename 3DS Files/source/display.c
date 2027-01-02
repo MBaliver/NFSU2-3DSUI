@@ -1,6 +1,7 @@
 // The PC's display settings: caps, presets and the per-profile file. See
 // display.h.
 #include "display.h"
+#include "edition.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -125,7 +126,7 @@ void display_default(DisplaySettings* d) {
 }
 
 void display_default_stereo(DisplaySettings* d) {
-	d->stereo = 1;
+	d->stereo = !NFS_O3DS;   // an Old 3DS has no time to draw the street twice
 	d->stereoDepth = DISPLAY_STEREO_STEPS;
 	d->stereoFocus = DISPLAY_STEREO_STEPS / 2;
 	d->stereoHud = DISPLAY_STEREO_STEPS / 2;
@@ -183,6 +184,14 @@ static void preset(DisplaySettings* d) {
 		b->texFilter = 2;
 		b->envmap = 3;
 	}
+
+	// PORT: at its first-run level the Old 3DS edition keeps the near scenery's full
+	// models (model3d.c's shorter range thins the rest) and the fog.
+	if (NFS_O3DS && L == 2) {
+		b->worldLod = 2;
+		b->fog = 1;
+		b->shadow = 1;
+	}
 }
 
 void display_clamp(DisplaySettings* d) {
@@ -225,7 +234,7 @@ void display_first_run(DisplaySettings* d) {
 
 // The settings file's name for a save: "<savePath>.display<ext>".
 static void path(char* out, int outSize, const char* savePath, const char* ext) {
-	snprintf(out, outSize, "%s.display%s", savePath, ext);
+	snprintf(out, outSize, "%s.display%s%s", savePath, EDITION_FILE_EXT, ext);
 }
 
 // Sets the value saved under `name`; false when no setting has that name.

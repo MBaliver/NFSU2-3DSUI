@@ -1,4 +1,5 @@
-# Builds 3DS Files/NFSU2-3DS.cia (.elf/.3dsx/.smdh too).
+# Builds both editions in 3DS Files: NFSU2-3DS.cia (.elf/.3dsx/.smdh too) for the New
+# 3DS and NFSU2-O3DS.cia (.elf/.cxi/.smdh too) for the Old 3DS.
 #
 # The project path contains spaces ("3DS Files" at the least), and devkitPro's
 # Makefile template can't handle that: GNU Make's $(notdir ...) splits on
@@ -8,9 +9,12 @@
 # DEVKITARM and PATH set), and unmaps the drive again even if the build fails.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File tools/build_cia.ps1
+#        ... -Model n3ds, -Model o3ds   one edition alone
 #        ... -DriveLetter Y:   to force one particular mapping
 
 param(
+    [ValidateSet("all", "n3ds", "o3ds")]
+    [string]$Model = "all",
     # Left empty, the first free letter from the candidate list below is taken.
     # A letter `subst` already owns is never used: another project's build may
     # be running on it.
@@ -75,17 +79,23 @@ Write-Host "Building from $driveLetter -> $projectDir"
 # build drive ("/z/source/car.v.pica"), so a build directory left behind by a
 # run on a *different* letter makes make fail with "No rule to make target".
 # The letter is therefore stamped next to the objects, and a change wipes them.
-$buildDir = Join-Path $projectDir "build"
-$stampPath = Join-Path $buildDir ".subst-drive"
-if (Test-Path $buildDir) {
-    $prev = if (Test-Path $stampPath) { (Get-Content $stampPath -Raw).Trim() } else { "" }
-    if ($prev -ne $driveLetter) {
-        Write-Host "Build drive changed ('$prev' -> '$driveLetter') -- clearing stale objects."
-        Remove-Item $buildDir -Recurse -Force
+$editions = @(
+    @{ Model = "n3ds"; Name = "NFSU2-3DS";  Build = "build" },
+    @{ Model = "o3ds"; Name = "NFSU2-O3DS"; Build = "build-o3ds" }
+) | Where-Object { $Model -eq "all" -or $_.Model -eq $Model }
+foreach ($e in $editions) {
+    $buildDir = Join-Path $projectDir $e.Build
+    $stampPath = Join-Path $buildDir ".subst-drive"
+    if (Test-Path $buildDir) {
+        $prev = if (Test-Path $stampPath) { (Get-Content $stampPath -Raw).Trim() } else { "" }
+        if ($prev -ne $driveLetter) {
+            Write-Host "Build drive changed ('$prev' -> '$driveLetter') -- clearing stale objects in $($e.Build)."
+            Remove-Item $buildDir -Recurse -Force
+        }
     }
+    New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+    Set-Content -Path $stampPath -Value $driveLetter -Encoding ASCII
 }
-New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
-Set-Content -Path $stampPath -Value $driveLetter -Encoding ASCII
 
 # The log's "build:" line is buildstamp.c's __DATE__ __TIME__, which only
 # moves when that file is compiled -- so it is touched every build.
@@ -161,7 +171,7 @@ try {
     $msysDrive = "/" + $driveLetter.Substring(0, 1).ToLower()
     @"
 cd $msysDrive
-make cia MAKEROM="$makerom" BANNERTOOL="$bannertool"
+make -j12 cia MODEL=$Model MAKEROM="$makerom" BANNERTOOL="$bannertool"
 "@ | Set-Content -Path $scriptPath -Encoding ASCII -NoNewline
 
     & $bashExe -l $scriptPath
@@ -176,9 +186,11 @@ if ($buildExit -ne 0) {
     throw "make cia failed (exit $buildExit)"
 }
 
-$cia = Join-Path $projectDir "NFSU2-3DS.cia"
-if (Test-Path $cia) {
-    Write-Host "Built: $cia"
-} else {
-    throw "make cia reported success but $cia is missing"
+foreach ($e in $editions) {
+    $cia = Join-Path $projectDir "$($e.Name).cia"
+    if (Test-Path $cia) {
+        Write-Host "Built: $cia"
+    } else {
+        throw "make cia reported success but $cia is missing"
+    }
 }

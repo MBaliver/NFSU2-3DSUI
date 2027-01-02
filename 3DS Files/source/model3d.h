@@ -174,12 +174,14 @@ void model3d_anim_stats(u32* draws, u32* swaps);
 // frame, like the grid: it is several ms on a big section.
 size_t model3d_build_cull_cells(Model3D* m);
 
-// The four side planes of the view frustum in world space, as world.c pulls
-// them out of the view-projection matrix (`&fr.p[0]`). Set once a frame before
+// The first `n` planes of the view frustum in world space, as world.c pulls
+// them out of the view-projection matrix (`&fr.p[0]`): the four sides, then
+// the far plane (n = 5) where the view is not mirrored. Set once a frame before
 // drawing world sections and cleared with NULL after: anything drawn through a
 // model matrix of its own -- the car, the skydome, the shadow, a frontend
 // room -- has boxes in model space and must not be tested against these.
-void model3d_set_cull_planes(const float planes[4][4]);
+#define MODEL3D_CULL_PLANES 5
+void model3d_set_cull_planes(const float planes[MODEL3D_CULL_PLANES][4], int n);
 
 // Cells built and the grid square they settled on, for the load report.
 void model3d_cull_info(const Model3D* m, int* outCells, float* outCell);
@@ -228,7 +230,7 @@ void model3d_set_env_pick_once(bool on);
 // carlights_headlight() fills this in.
 typedef struct {
 	float rows[4][4];     // scenehl.v.pica's hl[]: s*w, t*w, clip, w, world space
-	float planes[6][4];   // the textured frustum, inside >= 0, world space
+	float planes[6][4];   // the lit frustum, inside >= 0, world space; 4 near, 5 far
 	float corners[8][3];  // its corners: bit 0 x+, bit 1 y+, bit 2 the far end
 	u32   colour;       // HeadlightColor / 2 as a TEV constant (0xAABBGGRR)
 	C3D_Tex* beam;        // HEADLIGHTS, loaded as GPU_TEX_PROJECTION
@@ -260,6 +262,7 @@ extern u32 g_hlDefer;
 // the two passes for the look sweep's beam2pass step; model3d_headlight_full()
 // is how many of the frame's beam batches went one pass.
 extern u32 g_hlOnePass;
+extern u32 g_fogPrime;   // the draw after a shader change (config DbgPrime)
 extern u32 g_blendCut;   // 1: alpha test GREATER 0 on blended batches
 void model3d_beam_two_pass(bool on);
 u32 model3d_headlight_full(void);
@@ -414,27 +417,30 @@ void model3d_draw_baked(const Model3D* m, const C3D_Mtx* mvp, float ambient,
 
 // ------------------------------------------------------------ distance fog
 //
-// The PICA200's fixed-function fog unit, which hides the edge of the draw radius.
-// `rgb` is 0xRRGGBB and wants to be the skydome's horizon colour; `density` and
-// `gradient` are the terms of exp(-(density*z)^gradient); `nearZ`/`farZ` must
-// match the projection the geometry is drawn with, because the fog LUT is indexed
-// by window depth and those are what linearise it.
+// The PICA200's fixed-function fog unit.
+// `rgb` is 0xRRGGBB and wants to be the skydome's horizon colour; `nearZ`/`farZ`
+// must match the projection the geometry is drawn with, because the fog LUT is
+// indexed by window depth and those are what linearise it.
 //
 // Setting fog does not turn it on. It stays off until model3d_fog_enable(true)
 // and has to be turned off again before anything that must not be fogged --
 // the 2D passes above all, which draw at a window depth the fog curve reads as
 // the far plane and would come out solid fog colour.
-void model3d_fog_set(u32 rgb, float density, float gradient, float nearZ, float farZ);
+void model3d_fog_set(u32 rgb, float nearZ, float farZ);
 void model3d_fog_enable(bool on);
 // For a pass outside this module that binds its own program and quad (trails.c,
 // smear.c, bleach.c): call once they are bound, before the first real draw.
 // Turns the fog off again and has a zero-area draw take the mode and program
 // change.
 void model3d_post_pass_prime(void);
-// A multiplier on the fog's visibility (1 = clear) per eye depth z, laid over
-// the curve model3d_fog_set builds; NULL for none (the rain's share).
-// `ctx` must outlive the shape. The LUT goes up on the next fog enable.
-void model3d_fog_shape(float (*mul)(float z, const void* ctx), const void* ctx);
+// The same for a pass that draws into the scene (lights, shadows, rain...): call
+// once all its state is set, right before the first draw. The fog stays as it is.
+// Only the Old 3DS edition needs it; it does nothing in the other.
+void model3d_draw_prime(void);
+// The fog's curve: `vis` gives the visibility (1 = clear) at an eye depth z.
+// There is no fog until one is set. `ctx` must outlive the curve. The LUT goes up
+// on the next fog enable.
+void model3d_fog_curve(float (*vis)(float z, const void* ctx), const void* ctx);
 
 // Draws a lit car standing on the world plane at `pos` -- the point its wheels
 // touch, which is *not* the model's own origin: the lift from the origin down

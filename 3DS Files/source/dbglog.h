@@ -32,6 +32,10 @@ void dbglog_start(bool on);
 // skipped.
 bool dbglog_on(void);
 
+// Logs `line`, and from then on only what comes through here: the game runs as it does
+// with logging off, for a fair frame rate (DbgQuietAfter).
+void dbglog_quiet(const char* line);
+
 // Ticks the main thread has spent handing lines over since the last call, for
 // the stutter report.
 unsigned long long dbglog_take_ticks(void);

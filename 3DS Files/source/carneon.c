@@ -1,5 +1,6 @@
 // Draws the neon tubes under a car and in its engine bay and trunk. See carneon.h. The
 // constants are Speed.elf's, each with the address it was read from.
+#include "model3d.h"
 #include "carneon.h"
 #include "shaders.h"
 
@@ -559,6 +560,7 @@ void carneon_draw(const CarNeon* n, const C3D_Mtx* vp, const CarNeonView* v,
 	C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_COLOR);
 	carneon_light_env(gain);
 	C3D_TexBind(0, &s_tex);
+	model3d_draw_prime();
 	C3D_DrawArrays(GPU_TRIANGLES, 0, nv);
 
 	carneon_light_env_end();

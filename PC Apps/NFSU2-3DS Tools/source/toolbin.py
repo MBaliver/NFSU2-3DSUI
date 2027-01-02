@@ -1,4 +1,4 @@
-"""Where the packers' outside programs are (dspenc, vgmstream-cli, ffmpeg,
+"""Where the packers' outside programs are (dspenc, etmenc, vgmstream-cli, ffmpeg,
 ffprobe, tex3ds), on any system.
 
 Looked for, in order:
@@ -6,7 +6,8 @@ Looked for, in order:
     them there, so a Windows PC needs nothing installed);
   - tools/bin and tools/bin/vgmstream in this folder (the repo's own copies);
   - the PATH (Linux and macOS: the system's ffmpeg and vgmstream-cli, and
-    dspenc built with `cc -O2 -o tools/bin/dspenc tools/src/dspenc.c -lm`).
+    dspenc built with `cc -O2 -o tools/bin/dspenc tools/src/dspenc.c -lm`, and
+    etmenc with `cc -O3 -o tools/bin/etmenc tools/src/etmenc.c -lm`).
 
 stage.py also puts the bin folders on the PATH it hands each packer, so a
 packer that runs plain "ffmpeg" finds the bundled one.

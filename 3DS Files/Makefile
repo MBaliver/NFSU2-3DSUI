@@ -17,6 +17,30 @@ TOPDIR ?= $(CURDIR)
 include $(DEVKITARM)/3ds_rules
 
 #---------------------------------------------------------------------------------
+# Two editions come from the one source folder. MODEL picks which:
+#   make cia                both (the default)
+#   make cia MODEL=n3ds     the New 3DS's alone: NFSU2-3DS.cia and .3dsx
+#   make cia MODEL=o3ds     the Old 3DS's alone: NFSU2-O3DS.cia and .cxi
+# The Old 3DS's has no .3dsx to give out: one gets the memory of the title that
+# started it, and the city needs the 80 MB only a CIA can ask for. The .cxi is the
+# same program for Azahar, which boots one from a path.
+# The Old 3DS's is compiled with NFS_O3DS=1 (source/edition.h) into its own object
+# folder, so neither build ever links the other's objects.
+#---------------------------------------------------------------------------------
+MODEL	?=	all
+ifeq ($(filter $(MODEL),all n3ds o3ds),)
+$(error MODEL must be all, n3ds or o3ds, not "$(MODEL)")
+endif
+
+ifeq ($(MODEL),all)
+.PHONY: all cia clean
+# One after the other, whatever -j says: each has the whole -j to itself.
+all cia clean:
+	+@$(MAKE) --no-print-directory MODEL=n3ds $@
+	+@$(MAKE) --no-print-directory MODEL=o3ds $@
+else
+
+#---------------------------------------------------------------------------------
 # TARGET is the name of the output
 # BUILD is the directory where object files & intermediate files will be placed
 # SOURCES is a list of directories containing source code
@@ -25,8 +49,18 @@ include $(DEVKITARM)/3ds_rules
 # ROMFS is the directory which contains the RomFS, relative to the Makefile
 # APP_TITLE/APP_DESCRIPTION/APP_AUTHOR are stored in the SMDH file
 #---------------------------------------------------------------------------------
+ifeq ($(MODEL),o3ds)
+TARGET		:=	NFSU2-O3DS
+BUILD		:=	build-o3ds
+RSF		:=	meta/app-o3ds.rsf
+EDITION		:=	-DNFS_O3DS=1
+else
 TARGET		:=	NFSU2-3DS
 BUILD		:=	build
+RSF		:=	meta/app.rsf
+EDITION		:=	-DNFS_O3DS=0
+endif
+export MODEL
 SOURCES		:=	source source/vp6
 DATA		:=	data
 INCLUDES	:=	include
@@ -39,16 +73,16 @@ ROMFS		:=
 # bubble shows the long description over the publisher. A description that is empty or
 # only repeats the title leaves just the publisher in the bubble, so it needs text of
 # its own.
-APP_TITLE		:= Need for Speed: Underground 2
+APP_TITLE		:= Need for Speed: Underground 2$(if $(filter o3ds,$(MODEL)), (Old 3DS))
 APP_DESCRIPTION	:= Need for Speed: Underground 2 PC Game Port to Nintendo 3DS
 APP_AUTHOR		:= Octoblimp
 # makerom -ver packs MAJOR.MINOR.MICRO as (MAJOR << 10) | (MINOR << 4) | MICRO.
-APP_VERSION_MAJOR	:= 1
+APP_VERSION_MAJOR	:= 2
 APP_VERSION_MINOR	:= 0
 # Raise the version when the SMDH text or icon changes: the HOME Menu only takes the
 # new ones with a new version.
 # MINOR has 6 bits (0..63), MICRO 4 (0..15).
-APP_VERSION_MICRO	:= 7
+APP_VERSION_MICRO	:= 0
 
 # The HOME Menu banner (a spinning 3D logo, CGFX), its stereo sound and the
 # icon, made from the PC data by tools/make_banner.py (build_cia.ps1 runs it
@@ -70,7 +104,7 @@ CFLAGS	:=	-g -Wall -O3 -mword-relocations \
 			-ffunction-sections \
 			$(ARCH)
 
-CFLAGS	+=	$(INCLUDE) -D__3DS__
+CFLAGS	+=	$(INCLUDE) -D__3DS__ $(EDITION)
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 
@@ -85,12 +119,20 @@ ASFLAGS	:=	-g $(ARCH)
 #   fread             keeps the loading screen moving (source/loadpump.h)
 #   C3D_FrameBegin, C3D_FrameEnd   frame pacing on the present (source/framepace.h)
 #   fopen, fclose, stat   data mods from GameDir/mods (source/modfs.h)
+#   hidScanInput, hidKeysHeld, hidKeysDown, hidKeysUp   the Old 3DS's ZL and ZR (source/o3dsinput.c)
 #   GSPGPU_FlushDataCache   cleans the cache without asking GSP (source/cacheflush.h)
 LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) \
 		-Wl,--wrap=linearAlloc,--wrap=linearMemAlign,--wrap=linearFree,--wrap=fread \
 		-Wl,--wrap=C3D_FrameBegin,--wrap=C3D_FrameEnd \
 		-Wl,--wrap=fopen,--wrap=fclose,--wrap=stat \
-		-Wl,--wrap=GSPGPU_FlushDataCache
+		-Wl,--wrap=GSPGPU_FlushDataCache \
+		-Wl,--wrap=hidScanInput,--wrap=hidKeysHeld,--wrap=hidKeysDown,--wrap=hidKeysUp
+
+# The Old 3DS edition also writes its own draw commands (source/o3dsdraw.c).
+ifeq ($(MODEL),o3ds)
+LDFLAGS	+=	-Wl,--wrap=GPUCMD_Add,--wrap=C3D_UpdateUniforms,--wrap=C3D_DrawElements \
+		-Wl,--wrap=C3D_AlphaTest,--wrap=C3D_DepthTest,--wrap=C3D_CullFace,--wrap=C3D_AlphaBlend
+endif
 
 LIBS	:= -lcitro2d -lcitro3d -lctru -lz -lm
 
@@ -203,13 +245,19 @@ cia: all
 	@"$(MAKEROM)" -f cia -o "$(TARGET).cia" -DAPP_ENCRYPTED=false -target t \
 		-elf "$(OUTPUT).elf" -icon meta/icon.icn -banner meta/banner.bnr \
 		-ver $$(( ($(APP_VERSION_MAJOR) << 10) | ($(APP_VERSION_MINOR) << 4) | $(APP_VERSION_MICRO) )) \
-		-rsf meta/app.rsf
+		-rsf $(RSF)
 	@echo built ... $(TARGET).cia
+ifeq ($(MODEL),o3ds)
+	@"$(MAKEROM)" -f cxi -o "$(TARGET).cxi" -DAPP_ENCRYPTED=false -target t \
+		-elf "$(OUTPUT).elf" -icon meta/icon.icn -banner meta/banner.bnr -rsf $(RSF)
+	@rm -f "$(TARGET).3dsx"
+	@echo built ... $(TARGET).cxi
+endif
 
 #---------------------------------------------------------------------------------
 clean:
 	@echo clean ...
-	@rm -fr "$(BUILD)" "$(TARGET).3dsx" "$(OUTPUT).smdh" "$(TARGET).elf" "$(TARGET).cia" meta/banner.bnr meta/icon.icn
+	@rm -fr "$(BUILD)" "$(TARGET).3dsx" "$(OUTPUT).smdh" "$(TARGET).elf" "$(TARGET).cia" "$(TARGET).cxi" meta/banner.bnr meta/icon.icn
 
 #---------------------------------------------------------------------------------
 else
@@ -275,3 +323,5 @@ worldsh.shbin.o worldsh_shbin.h : $(addsuffix .v.pica,$(SHADER_GROUP))
 #---------------------------------------------------------------------------------------
 endif
 #---------------------------------------------------------------------------------------
+
+endif # MODEL

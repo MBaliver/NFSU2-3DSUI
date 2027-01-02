@@ -76,6 +76,10 @@ void carlights_clear(CarLights* l);
 // the GPU has read them.
 void carlights_frame(void);
 
+// From carlights_batch(vp) to carlights_batch(NULL), the cars' lights are kept and then
+// drawn together through `vp`: a draw for each texture instead of a few for each car.
+void carlights_batch(const C3D_Mtx* vp);
+
 // One car's flares and its headlights' light on the road, in the world pass
 // after its body. `rot`/`origin` are the transform the body is drawn with;
 // `flags` is CARLIGHTS_*, `gain` as carneon_light_env() takes it.

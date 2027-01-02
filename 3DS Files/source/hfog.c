@@ -1,5 +1,6 @@
 // Horizon fog: the glow of distant city lights over the skyline. See hfog.h. The
 // addresses are SPEED2.EXE's.
+#include "model3d.h"
 #include "hfog.h"
 #include "shaders.h"
 
@@ -369,6 +370,7 @@ void hfog_draw(const C3D_Mtx* vp) {
 	for (int i = 1; i < 6; i++)
 		C3D_TexEnvInit(C3D_GetTexEnv(i));
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE, GPU_ZERO, GPU_ONE);
+	model3d_draw_prime();
 	C3D_DrawArrays(GPU_TRIANGLES, 0, s_nv);
 
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA,

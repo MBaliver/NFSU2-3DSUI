@@ -1,5 +1,6 @@
 // The stall watchdog thread and the traced frame. See gpuwatch.h.
 #include "gpuwatch.h"
+#include "edition.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -39,11 +40,66 @@ static u32 msSince(u64 t, u64 now) {
 	return (u32)((now - t) / (SYSCLOCK_ARM11 / 1000));
 }
 
+// Where the main thread's time goes, stage by stage: the ticks between one
+// gpuwatch_stage() and the next go to the first one's name, and what ends at a
+// gpuwatch_trace() to that one's. Logged as means.
+#define COST_STAGES 48
+#define COST_FRAMES 60
+typedef struct { const char* name; u64 ticks; } StageCost;
+static StageCost s_cost[COST_STAGES];
+static int s_costN, s_costFrames;
+static u64 s_costFrom;
+
+static void costLog(void) {
+	char b[1000];
+	int n = snprintf(b, sizeof(b), "stages:");
+	for (int i = 0; i < s_costN; i++) {
+		const float ms = (float)s_cost[i].ticks * 1000.0f / (float)SYSCLOCK_ARM11 / COST_FRAMES;
+		if (ms >= 0.05f && n < (int)sizeof(b))
+			n += snprintf(b + n, sizeof(b) - n, " | %s %.1f", s_cost[i].name, ms);
+		if (n > 400) {
+			dbglog_line(NULL, b);
+			n = snprintf(b, sizeof(b), "stages, more:");
+		}
+	}
+	dbglog_line(NULL, b);
+	s_costN = 0;
+}
+
 void gpuwatch_frame(void) {
 	s_frames++;
+	if (dbglog_on() && ++s_costFrames >= COST_FRAMES) {
+		s_costFrames = 0;
+		costLog();
+	}
+}
+
+// Charges the time since the last mark to `name`.
+static void costTo(const char* name) {
+	if (!dbglog_on())
+		return;
+	const u64 now = svcGetSystemTick();
+	const u64 dt = s_costFrom ? now - s_costFrom : 0;
+	s_costFrom = now;
+	// The stages come in the same order every frame, so the next one is tried first.
+	static int next;
+	int i = next;
+	if (i >= s_costN || s_cost[i].name != name) {
+		i = 0;
+		while (i < s_costN && s_cost[i].name != name)
+			i++;
+	}
+	next = i + 1;
+	if (i == s_costN) {
+		if (i == COST_STAGES)
+			return;
+		s_cost[s_costN++] = (StageCost){ name, 0 };
+	}
+	s_cost[i].ticks += dt;
 }
 
 void gpuwatch_stage(const char* stage) {
+	costTo(s_stage);
 	s_stage = stage;
 }
 
@@ -120,6 +176,7 @@ void gpuwatch_trace_wait(const char* what) {
 }
 
 void gpuwatch_trace(const char* what) {
+	costTo(what);
 	gpuwatch_trace_say(what);
 	if (!s_tracing || s_traceHung)
 		return;
@@ -192,7 +249,7 @@ static void watchThread(void* arg) {
 				(!gpuSaid || msSince(saidTick, now) >= CPU_STALL_MS)) {
 			// Commands out and nothing back: reported now, then every CPU_STALL_MS
 			// while it lasts.
-			char b[600];
+			char b[1000];
 			int k = snprintf(b, sizeof(b), "gpuwatch: GPU queue stuck %lu ms (frame %lu, "
 				"main thread at '%s'): %u of %u done, %u sent --",
 				(unsigned long)msSince(qSince, now), (unsigned long)s_frames, s_stage,
@@ -256,7 +313,7 @@ void gpuwatch_start(void) {
 	prio -= 4;
 	if (prio < 0x18)
 		prio = 0x18;
-	s_thread = threadCreate(watchThread, NULL, 8 * 1024, prio, -1, false);
+	s_thread = threadCreate(watchThread, NULL, 8 * 1024, prio, EDITION_ANY_CORE, false);
 	if (!s_thread) {
 		s_run = false;
 		aptUnhook(&s_hook);
