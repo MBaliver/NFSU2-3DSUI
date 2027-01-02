@@ -154,6 +154,17 @@ bad:
 	return NULL;
 }
 
+bool scenery_set_has(const Scenery* s, u32 set, const char* group)
+{
+	if (!s || set >= s->setCount)
+		return false;
+	const SetRec* r = &s->sets[set];
+	for (u32 k = 0; k < r->count; k++)
+		if (strcmp(s->names[s->members[r->first + k]], group) == 0)
+			return true;
+	return false;
+}
+
 // Looks up a group to switch on: its index, or -1 when there is nothing to do
 // (the scenery half of EnableGroup, 0x80196bd8). As in retail, only names
 // starting "BARRIERS_", "PLAYER_BARRIERS_" or "FREE_ROAM" (any case) count,

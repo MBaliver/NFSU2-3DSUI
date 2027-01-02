@@ -123,6 +123,7 @@ struct Topology {
 	const u32*      cells;     // two u32 per cell: first entry, count
 	const u32*      entries;   // polygon indices
 	u32 polyCount, cellCount, entryCount;
+	u32 gateFirst, gateCount;        // the added gates' place in polys
 
 	// The merged grid: one for the whole world, the fallback for the trees.
 	float ox, oy, cellSize, invCell;
@@ -497,6 +498,129 @@ static bool loadTrees(Topology* t, TopoIn* f)
 	return true;
 }
 
+// The folder the career gates are read from when the world's own set has none.
+static char s_gatesDir[400];
+
+void topo_set_gates_dir(const char* dirPath)
+{
+	snprintf(s_gatesDir, sizeof(s_gatesDir), "%s", dirPath ? dirPath : "");
+}
+
+#define GATE_MAX     512
+#define GATE_GROUPS  8
+
+typedef struct {
+	TopoPoly polys[GATE_MAX];
+	int count;
+	u8  recs[GATE_GROUPS * TOPO_GROUP];   // their group records, in order
+	int groups;
+} GateSet;
+
+// Reads the BARRIERS_CAREER* polygons and group records of another set's file. Each
+// kept polygon's group becomes firstGroup + its record's place. NULL on any problem.
+static GateSet* gatesRead(const char* dirPath, u32 firstGroup)
+{
+	char path[420];
+	snprintf(path, sizeof(path), "%s/%s", dirPath, TOPO_FILE);
+	FILE* f = fopen(path, "rb");
+	if (!f)
+		return NULL;
+	TopoIn tin;
+	if (!tinAttach(&tin, f)) {
+		tinClose(&tin);
+		return NULL;
+	}
+	enum { CHUNK = 512, ANY_MAX = 32768 };
+	GateSet* gs = (GateSet*)calloc(1, sizeof(GateSet));
+	TopoPoly* buf = (TopoPoly*)malloc(CHUNK * sizeof(TopoPoly));
+	TopoPoly* any = (TopoPoly*)malloc(ANY_MAX * sizeof(TopoPoly));
+	u8* groups = (u8*)malloc(256 * TOPO_GROUP);
+	u8 hdr[TOPO_HDR], ghdr[16];
+	int nAny = 0;
+	bool ok = gs && buf && any && groups && tinRead(&tin, hdr, TOPO_HDR) &&
+		rd32(hdr, 0) == TOPO_MAGIC && rd32(hdr, 4) >= 2 && rd32(hdr, 4) <= TOPO_VERSION &&
+		rd32(hdr, 8) <= TOPO_MAX_COUNT && rd32(hdr, 0x0c) <= TOPO_MAX_COUNT &&
+		rd32(hdr, 0x10) <= TOPO_MAX_COUNT;
+	for (u32 left = ok ? rd32(hdr, 8) : 0; ok && left; ) {
+		const u32 n = left < CHUNK ? left : CHUNK;
+		ok = tinRead(&tin, buf, n * sizeof(TopoPoly));
+		for (u32 i = 0; ok && i < n; i++)
+			if (buf[i].group) {
+				if (nAny < ANY_MAX)
+					any[nAny++] = buf[i];
+				else
+					ok = false;
+			}
+		left -= n;
+	}
+	for (size_t skip = ok ? (size_t)rd32(hdr, 0x0c) * 8 + (size_t)rd32(hdr, 0x10) * 4 : 0;
+	     ok && skip; ) {
+		const size_t n = skip < CHUNK * sizeof(TopoPoly) ? skip : CHUNK * sizeof(TopoPoly);
+		ok = tinRead(&tin, buf, n);
+		skip -= n;
+	}
+	ok = ok && tinRead(&tin, ghdr, sizeof(ghdr)) && rd32(ghdr, 0) <= 256 &&
+		tinRead(&tin, groups, (size_t)TOPO_GROUP * rd32(ghdr, 0));
+	for (u32 r = 1; ok && r < rd32(ghdr, 0) && gs->groups < GATE_GROUPS; r++) {
+		const u8* rec = groups + r * TOPO_GROUP;
+		if (strncmp((const char*)rec + 9, "BARRIERS_CAREER", 15) != 0)
+			continue;
+		for (int i = 0; i < nAny && ok; i++)
+			if (any[i].group == r) {
+				if (gs->count >= GATE_MAX) {
+					ok = false;
+					break;
+				}
+				gs->polys[gs->count] = any[i];
+				gs->polys[gs->count++].group = (u8)(firstGroup + gs->groups);
+			}
+		memcpy(gs->recs + gs->groups++ * TOPO_GROUP, rec, TOPO_GROUP);
+	}
+	tinClose(&tin);
+	free(buf);
+	free(any);
+	free(groups);
+	if (!ok) {
+		free(gs);
+		gs = NULL;
+	}
+	return gs;
+}
+
+// Adds the career gates to a world whose own file has none, in the room topo_open() left
+// past its last polygon.
+// Queries reach them through offerGates(), as no tree or grid cell names them.
+static void gatesAdd(Topology* t)
+{
+	if (!s_gatesDir[0] || !t->groupCount || t->groupCount + GATE_GROUPS > 256)
+		return;
+	GateSet* gs = gatesRead(s_gatesDir, t->groupCount);
+	if (!gs || !gs->count) {
+		tlog("topology: no career gates read from %s", s_gatesDir);
+		free(gs);
+		return;
+	}
+	u8* groups = (u8*)malloc((size_t)(t->groupCount + gs->groups) * TOPO_GROUP);
+	if (!groups) {
+		tlog("topology: no room for the career gates");
+		free(gs);
+		return;
+	}
+	memcpy((TopoPoly*)t->blob + t->polyCount, gs->polys, (size_t)gs->count * sizeof(TopoPoly));
+	memcpy(groups, t->groups, (size_t)t->groupCount * TOPO_GROUP);
+	memcpy(groups + (size_t)t->groupCount * TOPO_GROUP, gs->recs,
+		(size_t)gs->groups * TOPO_GROUP);
+	free(t->groups);
+	t->groups = groups;
+	t->gateFirst = t->polyCount;
+	t->gateCount = (u32)gs->count;
+	t->polyCount += (u32)gs->count;
+	t->groupCount += (u32)gs->groups;
+	tlog("topology: %d career gate polys in %d groups added from %s", gs->count, gs->groups,
+	     s_gatesDir);
+	free(gs);
+}
+
 Topology* topo_open(const char* dirPath)
 {
 	char path[400];
@@ -548,7 +672,9 @@ Topology* topo_open(const char* dirPath)
 	const size_t polyBytes  = (size_t)polyCount * TOPO_POLY;
 	const size_t cellBytes  = (size_t)cellCount * 8;
 	const size_t entryBytes = (size_t)entryCount * 4;
-	const size_t want = polyBytes + cellBytes + entryBytes;
+	// Room for the career gates of another set, straight after the polygons.
+	const size_t gateRoom = s_gatesDir[0] ? (size_t)GATE_MAX * TOPO_POLY : 0;
+	const size_t want = polyBytes + gateRoom + cellBytes + entryBytes;
 
 	// The linear heap, not malloc: this is several megabytes and the malloc heap
 	// is small. The GPU never touches it; linearAlloc is simply where the room is.
@@ -559,7 +685,8 @@ Topology* topo_open(const char* dirPath)
 		     (unsigned)(want >> 10));
 		return NULL;
 	}
-	if (!tinRead(&tin, blob, want)) {
+	if (!tinRead(&tin, blob, polyBytes) ||
+	    !tinRead(&tin, blob + polyBytes + gateRoom, cellBytes + entryBytes)) {
 		linearFree(blob);
 		tinClose(&tin);
 		tlog("topology: %s is short -- ignored", TOPO_FILE);
@@ -567,8 +694,8 @@ Topology* topo_open(const char* dirPath)
 	}
 	// Every query follows the cells into the entries and those into the polygons, so
 	// check once that they stay inside.
-	const u32* const gridCells = (const u32*)(blob + polyBytes);
-	const u32* const gridEntries = (const u32*)(blob + polyBytes + cellBytes);
+	const u32* const gridCells = (const u32*)(blob + polyBytes + gateRoom);
+	const u32* const gridEntries = (const u32*)(blob + polyBytes + gateRoom + cellBytes);
 	bool sound = true;
 	for (u32 c = 0; c < cellCount && sound; c++)
 		sound = (u64)gridCells[c * 2] + gridCells[c * 2 + 1] <= entryCount;
@@ -606,7 +733,7 @@ Topology* topo_open(const char* dirPath)
 		linearFree(blob);
 		return NULL;
 	}
-	t->stamp = (u8*)calloc(polyCount, 1);
+	t->stamp = (u8*)calloc(polyCount + gateRoom / TOPO_POLY, 1);
 	if (!t->stamp) {
 		tinClose(&tin);
 		free(groups);
@@ -631,8 +758,8 @@ Topology* topo_open(const char* dirPath)
 	t->blob       = blob;
 	t->bytes      = want + polyCount;
 	t->polys      = (const TopoPoly*)blob;
-	t->cells      = (const u32*)(blob + polyBytes);
-	t->entries    = (const u32*)(blob + polyBytes + cellBytes);
+	t->cells      = (const u32*)(blob + polyBytes + gateRoom);
+	t->entries    = (const u32*)(blob + polyBytes + gateRoom + cellBytes);
 	t->polyCount  = polyCount;
 	t->cellCount  = cellCount;
 	t->entryCount = entryCount;
@@ -661,6 +788,7 @@ Topology* topo_open(const char* dirPath)
 		     "lift the car (re-run tools/topo_pack.py)", TOPO_FILE, (unsigned)version);
 	}
 	tinClose(&tin);
+	gatesAdd(t);
 
 	for (int i = 0; i < TOPO_COORD_COUNT; i++)
 		coordClear(&t->coords[i]);
@@ -1622,6 +1750,14 @@ static void treeWalls(Topology* t, const TopoTree* tr, WallGather* g)
 	}
 }
 
+// Offers the added career gates, which the trees and the grid do not hold.
+static void offerGates(Topology* t, WallGather* g)
+{
+	for (u32 i = 0; i < t->gateCount; i++)
+		if (t->groupOn[t->polys[t->gateFirst + i].group])
+			g->offer(t, g, t->gateFirst + i);
+}
+
 // Starts a query with a fresh stamp generation. When the counter wraps, old
 // stamps could pass for new ones, so the table is cleared.
 static void newGeneration(Topology* t)
@@ -1668,6 +1804,7 @@ int topo_walls_near(Topology* t, int coord, float x, float y, float radius,
 		treeWalls(t, &t->trees[tree], &g);
 	else
 		mergedWalls(t, &g);
+	offerGates(t, &g);
 	return g.count;
 }
 
@@ -1701,6 +1838,7 @@ int topo_track_polys(Topology* t, int coord, const float box[4], u32* ids, float
 		treeWalls(t, &t->trees[tree], &g);
 	else
 		mergedWalls(t, &g);
+	offerGates(t, &g);
 
 	// BuildTrackPolygons' three passes over what it found: the roads, then
 	// the walls, then the 0x08 surfaces that are not walls.

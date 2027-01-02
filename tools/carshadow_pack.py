@@ -123,6 +123,8 @@ def pack_car(car, textures):
             entries.append(ENTRY.pack(0, 0, 0, 0, 0, 0, 0))
             continue
         _name, w, hgt, rgba = t
+        # A mod's odd size becomes one the PICA200 takes; the game's own stay as they are.
+        rgba, w, hgt = car_pack.box_downscale(rgba, w, hgt, 1024)
         fmt, maxlvl, blob = encode_chain(rgba, w, hgt)
         entries.append(ENTRY.pack(w, hgt, fmt, maxlvl, off, len(blob),
                                   textures.mat.get(h, 0)))

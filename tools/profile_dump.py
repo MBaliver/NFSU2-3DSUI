@@ -398,14 +398,14 @@ def collectibles_for(profile_path):
 
 def dump_png(path, out_png):
     """Collectible payload is 512x512 BGRA8888 (verified: EA logo reads blue EA / green GAMES)."""
-    from PIL import Image
+    from png_write import write_png
     with open(path, "rb") as fh:
         payload, _ = mc02_unpack(fh.read())
     if len(payload) != COLLECTIBLE_PAYLOAD_SIZE:
         raise ValueError("not a 512x512 collectible (payload %d bytes)" % len(payload))
-    img = Image.frombytes("RGBA", (512, 512), payload)
-    b, g, r, a = img.split()
-    Image.merge("RGBA", (r, g, b, a)).save(out_png)
+    rgba = bytearray(payload)
+    rgba[0::4], rgba[2::4] = payload[2::4], payload[0::4]
+    write_png(out_png, 512, 512, rgba)
     print("wrote %s" % out_png)
 
 

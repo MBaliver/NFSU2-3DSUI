@@ -54,6 +54,10 @@ typedef struct {
 // Loads the free-roam routes. False when the file is missing or holds no
 // routes; every other call is then a no-op. `log` may be NULL.
 bool gps_load(const char* routesPath, void (*log)(const char* msg));
+// Adds the closed tunnel and street (openroads.h) to the free-roam network, for the GPS
+// and for traffic. Call it right after gps_load. False, with nothing changed, when the
+// loaded file is not the one the joins were made for.
+bool gps_add_open_roads(void (*log)(const char* msg));
 void gps_unload(void);
 bool gps_loaded(void);
 

@@ -39,6 +39,8 @@ void scenery_set_log(void (*sink)(const char* msg));
 // which is said in the log.
 Scenery* scenery_open(const char* dirPath);
 void     scenery_close(Scenery* s);
+// Whether group `group` is one of those that show set `set`.
+bool     scenery_set_has(const Scenery* s, u32 set, const char* group);
 
 // Works out which sets are drawn and writes them into `on` (SCENERY_SET_BYTES,
 // bit n = set n), from the groups InitTopologyAndSceneryGroups turns on for

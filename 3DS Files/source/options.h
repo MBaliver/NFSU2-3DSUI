@@ -38,10 +38,26 @@ typedef struct {
 	// index for options_gps_colour_rgb(), 0 = retail's blue. It uses the block's
 	// padding, which retail leaves 0, so an older save reads as blue.
 	u8 gpsColour;
+<<<<<<< HEAD
 	// +0x6 PORT (the user's, 2026-11-13): ZL / ZR shift down / up in a drag
 	// race, 0 Off. Padding before, so an older save reads Off.
 	u8 dragTriggerShift;
 	u8 pad[1];
+||||||| 382bc69
+	// +0x6 PORT: Bottom Screen, 0 Classic / 1 3DS (a full-screen map with zoom, panning,
+	// a compass and the GPS bar in free roam; in a race, stats on the left and the map
+	// on the right). Also in the padding, so an older save reads as Classic.
+	u8 bottom3ds;
+	u8 pad[1];
+=======
+	// +0x6 PORT: Bottom Screen, 0 Classic / 1 3DS (a full-screen map with zoom, panning,
+	// a compass and the GPS bar in free roam; in a race, stats on the left and the map
+	// on the right). Also in the padding, so an older save reads as Classic.
+	u8 bottom3ds;
+	// +0x7 PORT: Extra Roads, non-zero = free roam's closed tunnel and street are open.
+	// The padding's last byte; an older save reads as Off.
+	u8 extraRoads;
+>>>>>>> v2.0.0
 	float jumpCam;    // +0x8  Jump Camera, 0 = Off
 	float f0C;
 } OptGameplay;
@@ -238,6 +254,7 @@ typedef enum {
 	OPT_CAR_DAMAGE,
 	// PORT: GPS Color, on the Gameplay page.
 	OPT_GPS_COLOUR,
+<<<<<<< HEAD
 	// PORT: Drag Shift: ZL/ZR, after GPS Color.
 	OPT_DRAG_TRIGGER_SHIFT,
 	// PORT: optional Camera cycle button on the touch screen.
@@ -245,6 +262,20 @@ typedef enum {
 	// PORT (#447): the Controls page's rows, one per rebindable action in
 	// controls.h's order (controls_action_hash), then Default Settings, then
 	// (#527, the user's) Delete All Controls.
+||||||| 382bc69
+	// PORT: Bottom Screen, Classic / 3DS, on the Gameplay page.
+	OPT_BOTTOM_SCREEN,
+	// PORT: the Controls page: one row per rebindable action in controls.h's order, then
+	// Default Settings and Delete All Controls.
+=======
+	// PORT: Bottom Screen, Classic / 3DS, on the Gameplay page.
+	OPT_BOTTOM_SCREEN,
+	// PORT: Extra Roads, on the main menu's Gameplay page only, as the city has to be
+	// loaded again for it.
+	OPT_EXTRA_ROADS,
+	// PORT: the Controls page: one row per rebindable action in controls.h's order, then
+	// Default Settings and Delete All Controls.
+>>>>>>> v2.0.0
 	OPT_BIND_FIRST,
 	OPT_BIND_LAST = OPT_BIND_FIRST + 12,
 	OPT_BIND_DEFAULT,
@@ -286,8 +317,15 @@ typedef struct {
 	bool named; // the profile has a name; without one the Save row can't reach Autosave
 	int ctx;    // the frontend context [0x850078], see cardb.h's CARDB_CTX_*
 	int player; // [0x836364], the player the Player page edits
+<<<<<<< HEAD
 	DisplaySettings* display;
 	PortPrefs* port;   // PORT: the Accessibility page's values; NULL leaves it empty
+||||||| 382bc69
+	DisplaySettings* display; // may be NULL, which leaves the display rows out
+=======
+	DisplaySettings* display; // may be NULL, which leaves the display rows out
+	bool canExtraRoads;       // build the Extra Roads row
+>>>>>>> v2.0.0
 } OptTarget;
 
 // PORT: the Debug Menu's rows. main.c owns the values; options.c only lays them out as a

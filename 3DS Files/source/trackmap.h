@@ -31,6 +31,7 @@ typedef struct {
 	Tex3DS_SubTexture subtex;
 	C2D_Image image;
 	bool valid;
+	bool extraRoads; // drawn with the extra roads on it
 } TrackMap;
 
 void trackmap_init(TrackMap* m);
@@ -39,6 +40,10 @@ void trackmap_free(TrackMap* m);
 // bStringHash of "TRACKMAP<id>", the texture's name in its pack [SPEED2.EXE
 // 0x50B990, 0x43DB50].
 u32 trackmap_texture_hash(int trackId);
+
+// Whether the free-roam map is drawn with the closed tunnel and street (openroads.h) on it,
+// from the next trackmap_load() on.
+void trackmap_set_extra_roads(bool on);
 
 // "TRACKS/TRACKMAP<id>.BIN", the file's path under the game folder.
 void trackmap_rel_path(int trackId, char* out, size_t outSize);

@@ -105,6 +105,11 @@ const TexPackEntry* texpack_find(const TexPack* t, u32 hash);
 // need it: they are DXT3 with empty alpha blocks and would be invisible otherwise.
 bool texpack_decode_entry(const TexPackEntry* e, int maxDim, bool opaqueIfAlphaEmpty,
 	C3D_Tex* tex, Tex3DS_SubTexture* subtex);
+// The same, with `paint` (may be NULL) given the full-size image first to draw on: RGBA
+// bytes, row 0 the top.
+typedef void (*TexPaint)(u8* rgba, int w, int h);
+bool texpack_decode_entry_painted(const TexPackEntry* e, int maxDim, bool opaqueIfAlphaEmpty,
+		TexPaint paint, C3D_Tex* tex, Tex3DS_SubTexture* subtex);
 
 // texpack_decode_entry() with the alpha rescaled so that its peak becomes 255. For
 // MINIMAP_MASK, whose circle has alpha 204: that is the translucency the PC draws the

@@ -126,8 +126,6 @@ static const float gVelocityErrorModel[9][2] = {
 // fThrottleDerivativeClamp (0x8046CE64) and fPsychoMaxBrake (0x8046CE68).
 #define AI_THROTTLE_DERIV_CLAMP 10.0f
 #define AI_MAX_BRAKE 1.0f
-// Metres ahead at which a lateral offset is turned into an angle (0x8031757C).
-#define AI_LATERAL_ARM 5.0f
 // Wheel slip within +/- this is ignored by recordWheelSlip (0x80317590 / 0x80317594).
 #define AI_SLIP_WINDOW 4.0f
 // When steerAway takes over: a contact touched within LIVE seconds and older than
@@ -159,7 +157,11 @@ static void avgRecord(AiAverage* a, float v) {
 	a->sum = a->sum + v - a->d[a->idx];
 	a->d[a->idx] = v;
 	if (++a->idx >= a->cap) a->idx = 0;
-	a->avg = a->sum / (float)a->count;
+}
+
+// The average, worked out when it is asked for. Needs a sample since the last reset.
+static float avgOf(const AiAverage* a) {
+	return a->sum / (float)a->count;
 }
 
 // Fills every slot with `v` and sets the count back to zero. The sum stays at a
@@ -360,11 +362,9 @@ void aidriver_init(AiDriver* d, int carClass) {
 	memset(d, 0, sizeof(*d));
 	// Retail's constructor (0x8001EFF4) gives every PidError K = 1.
 	pidInit(&d->heading, 1.0f);
-	pidInit(&d->lateral, 1.0f);
 	pidInit(&d->blended, 1.0f);
 	pidInit(&d->throttle, 1.0f);
 	pidInit(&d->slipSigned, 1.0f);
-	pidInit(&d->slipAbs, 1.0f);
 	d->throttleMax = 1.0f;
 	d->dirState = 1;
 	d->carClass = carClass < 0 ? 0 : (carClass > 3 ? 3 : carClass);
@@ -404,11 +404,12 @@ static float wrapPi(float a) {
 	return a;
 }
 
-// The three steering errors, in radians: the car's heading against the bearing to
-// the target, the same blended towards its direction of travel as speed rises, and
-// the lateral offset as an angle (retail GetSteeringError, 0x8001F7DC).
+// The two steering errors, in radians: the car's heading against the bearing to the
+// target, and the same blended towards its direction of travel as speed rises. Retail
+// also works out the lateral offset as an angle, which nothing reads (GetSteeringError,
+// 0x8001F7DC).
 static void steeringError(const AiDriver* d, const CarSim* s, float speed,
-		float* outHeading, float* outBlended, float* outLateral) {
+		float* outHeading, float* outBlended) {
 	float bearing = atan2f(d->steerTo[1] - s->pos[1], d->steerTo[0] - s->pos[0]);
 	float eH = wrapPi(s->yaw - bearing);
 	*outHeading = eH;
@@ -420,14 +421,12 @@ static void steeringError(const AiDriver* d, const CarSim* s, float speed,
 		float eV = wrapPi(atan2f(s->vel[1], s->vel[0]) - bearing);
 		*outBlended = blend * eV + (1.0f - blend) * eH;
 	}
-	*outLateral = wrapPi(atan2f(d->lateral_m, AI_LATERAL_ARM));
 }
 
 void aidriver_clear_steering(AiDriver* d, const CarSim* s) {
-	float eH, eB, eL;
-	steeringError(d, s, s->speed, &eH, &eB, &eL);
+	float eH, eB;
+	steeringError(d, s, s->speed, &eH, &eB);
 	pidResetTo(&d->heading, eH);
-	pidResetTo(&d->lateral, eL);
 	pidResetTo(&d->blended, eB);
 }
 
@@ -435,16 +434,13 @@ void aidriver_clear_steering(AiDriver* d, const CarSim* s) {
 // +/- AI_SLIP_WINDOW is ordinary cornering and is skipped (retail RecordWheelSlip,
 // 0x8001FAF0).
 static void recordWheelSlip(AiDriver* d, const CarSim* s, float dt, float vfwd) {
-	float sumSigned = 0.0f, sumAbs = 0.0f;
+	float sumSigned = 0.0f;
 	for (int i = 0; i < CARPHYS_WHEELS; i++) {
 		float a = s->wheel[i].s;
-		float b = fabsf(s->wheel[i].slip);
 		if (a < -AI_SLIP_WINDOW || a > AI_SLIP_WINDOW) sumSigned += a;
-		if (b < -AI_SLIP_WINDOW || b > AI_SLIP_WINDOW) sumAbs += b;
 	}
 	if (vfwd < 0.0f) sumSigned = -sumSigned;
 	pidRecord(&d->slipSigned, sumSigned, dt);
-	pidRecord(&d->slipAbs, sumAbs, dt);
 }
 
 // Self-tuning steering for a circuit or sprint racer (0x80020050..0x80020398).
@@ -531,7 +527,7 @@ static float throttleAdaptive(AiDriver* d, float speed, float want, float dt) {
 	pidRecordEx(e, speed - want, dt, jump, false);
 	c->term[0] = e->last;
 	c->term[1] = pidIntegral(e);
-	c->term[2] = e->deriv.avg;
+	c->term[2] = avgOf(&e->deriv);
 	apidUpdate(c, c->term[2] - graphGet(gVelocityErrorModel, 9, speed - want), dt, d->clock);
 	if (speed < 10.0f) {
 		c->coef[0] = -1.0f;
@@ -564,7 +560,7 @@ static void calcThrottleAndBrake(AiDriver* d, const CarSim* s, float dt,
 		hi = 1.0f;
 	} else {
 		float integ = pidIntegral(&d->throttle);
-		float deriv = clampf(d->throttle.deriv.avg,
+		float deriv = clampf(avgOf(&d->throttle.deriv),
 			-AI_THROTTLE_DERIV_CLAMP, AI_THROTTLE_DERIV_CLAMP);
 		float p, i, dd;
 		if (want + 2.0f <= speed) {       // too fast: the braking gains
@@ -591,7 +587,7 @@ static void calcThrottleAndBrake(AiDriver* d, const CarSim* s, float dt,
 		float a, b, c;
 		if (cmd < 0.0f) { a = 0.02f;  b = 0.02f; c = 0.005f; }
 		else            { a = -0.02f; b = -0.2f; c = -0.005f; }
-		tc = 1.0f + sI * a + d->slipSigned.last * b + d->slipSigned.deriv.avg * c;
+		tc = 1.0f + sI * a + d->slipSigned.last * b + avgOf(&d->slipSigned.deriv) * c;
 		if (tc < 0.0f) tc = 0.0f;
 	}
 
@@ -666,10 +662,9 @@ void aidriver_drive(AiDriver* d, const CarSim* s, float dt, CarSimInput* out) {
 	float P = 0.0f, cmd;
 	if (carsim_front_wheel_down(s)) {
 		d->airSince = -1.0f;
-		float eH, eB, eL;
-		steeringError(d, s, speed, &eH, &eB, &eL);
+		float eH, eB;
+		steeringError(d, s, speed, &eH, &eB);
 		pidRecord(&d->heading, eH, dt);
-		pidRecord(&d->lateral, eL, dt);
 		pidRecord(&d->blended, eB, dt);
 
 		// Blend the two errors by their squares. If they pull opposite ways, trust

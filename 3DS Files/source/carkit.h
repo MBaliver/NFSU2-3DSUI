@@ -184,6 +184,9 @@ void carkit_glass(bool on);
 // Retail draws it only on the frontend car and the player's, so a race opponent
 // is built without it.
 void carkit_audio(bool on);
+// The licence plate text the next assemblies wear (plate.h). NULL or "" for the game's
+// own plate, which is the default.
+void carkit_plate(const char* text);
 
 // Just the light fields (light, lights, bulbPart, centreBrakeOff) and the exhaust
 // tips of `info` for `car` wearing `slots`, without building a model: what a car

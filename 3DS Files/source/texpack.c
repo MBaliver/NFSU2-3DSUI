@@ -2,6 +2,7 @@
 // decoders, the GPU upload, the two cross-screen stores and the per-screen cache.
 #include "heapcfg.h"
 #include "texpack.h"
+#include "edition.h"
 #include "linarena.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -729,9 +730,61 @@ static bool tex_init_anywhere(C3D_Tex* tex, int w, int h, GPU_TEXCOLOR fmt) {
 	return ok;
 }
 
+#if NFS_O3DS
+// The Old 3DS edition's menu art: 16-bit, and half size when a side is over 128.
+// The art is authored for 640x480, so half is about what a 400x240 panel shows.
+#define SMALL_SIDE 128
+
+static int small_shift(u16 srcW, u16 srcH) {
+	return (srcW > SMALL_SIDE || srcH > SMALL_SIDE) && !((srcW | srcH) & 1) &&
+		next_pow2(srcW) >= 16 && next_pow2(srcH) >= 16 ? 1 : 0;
+}
+
+// swizzle_rgba() for 16-bit texels, reading every 2x2 block's mean when `shift` is 1.
+// The low bits lost are spread by a 4x4 ordered dither, or gradients would band.
+static void swizzle_small(const u8* rgba, u16 srcW, u16 srcH, int texW, int shift, bool opaque,
+		u8* tiled) {
+	static const u8 kDither[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+	u16* out = (u16*)tiled;
+	const int w = srcW >> shift, h = srcH >> shift, blocksX = texW >> 3;
+	for (int y = 0; y < h; y++) {
+		const int ly = y & 7;
+		const int my = ((ly & 1) << 1) | ((ly & 2) << 2) | ((ly & 4) << 3);
+		u16* row = out + (size_t)(y >> 3) * blocksX * 64 + my;
+		for (int x = 0; x < w; x++) {
+			const int lx = x & 7;
+			const int mx = (lx & 1) | ((lx & 2) << 1) | ((lx & 4) << 2);
+			const u8* s = rgba + ((size_t)(y << shift) * srcW + (x << shift)) * 4;
+			u32 r = s[0], g = s[1], b = s[2], a = s[3];
+			if (shift) {
+				const u8* t = s + (size_t)srcW * 4;
+				r = (r + s[4] + t[0] + t[4] + 2) >> 2;
+				g = (g + s[5] + t[1] + t[5] + 2) >> 2;
+				b = (b + s[6] + t[2] + t[6] + 2) >> 2;
+				a = (a + s[7] + t[3] + t[7] + 2) >> 2;
+			}
+			const u32 d = kDither[(y & 3) * 4 + (x & 3)];
+			u16 v;
+			if (opaque) {
+				r += d >> 1; g += d >> 2; b += d >> 1;
+				v = (u16)(((r > 255 ? 255 : r) >> 3) << 11 | ((g > 255 ? 255 : g) >> 2) << 5 |
+					(b > 255 ? 255 : b) >> 3);
+			} else {
+				// Alpha is rounded, not dithered: noise in it shows on flat plates.
+				r += d; g += d; b += d;
+				a = (a * 15 + 127) / 255;
+				v = (u16)(((r > 255 ? 255 : r) >> 4) << 12 | ((g > 255 ? 255 : g) >> 4) << 8 |
+					((b > 255 ? 255 : b) >> 4) << 4 | a);
+			}
+			row[(size_t)(x >> 3) * 64 + mx] = v;
+		}
+	}
+}
+#endif
+
 // Writes `rgba` to `tiled` in the PICA's 8x8-tile order. `bpp` is 3 for RGB8, 4 for
 // RGBA8. The caller zeroes `tiled`, which leaves any padding transparent.
-static void swizzle_rgba(const u8* rgba, u16 srcW, u16 srcH, int texW, int bpp, u8* tiled) {
+static __attribute__((unused)) void swizzle_rgba(const u8* rgba, u16 srcW, u16 srcH, int texW, int bpp, u8* tiled) {
 	const bool rgb8 = bpp == 3;
 	int blocksX = texW >> 3;
 	for (int y = 0; y < srcH; y++) {
@@ -787,10 +840,19 @@ static bool upload_rgba_tiled(const u8* rgba, u16 srcW, u16 srcH, C3D_Tex* tex, 
 	const bool rgb8 = rgba_is_rgb8(rgba, srcW, srcH, texW, texH);
 	const int bpp = rgb8 ? 3 : 4;
 	size_t bufBytes = (size_t)texW * texH * bpp;
+	GPU_TEXCOLOR fmt = rgb8 ? GPU_RGB8 : GPU_RGBA8;
+	int initW = texW, initH = texH;
+#if NFS_O3DS
+	const int shift = small_shift(srcW, srcH);
+	initW >>= shift;
+	initH >>= shift;
+	fmt = rgb8 ? GPU_RGB565 : GPU_RGBA4;
+	bufBytes = (size_t)initW * initH * 2;
+#endif
 
 	// Swizzle straight into the texture's own memory; there may be no room for a staging
 	// copy as well.
-	if (!tex_init_anywhere(tex, texW, texH, rgb8 ? GPU_RGB8 : GPU_RGBA8))
+	if (!tex_init_anywhere(tex, initW, initH, fmt))
 		return false;
 	if (rgb8) {
 		s_rgb8Uploads++;
@@ -799,7 +861,11 @@ static bool upload_rgba_tiled(const u8* rgba, u16 srcW, u16 srcH, C3D_Tex* tex, 
 	u8* tiled = (u8*)tex->data;
 	memset(tiled, 0, bufBytes);
 
+#if NFS_O3DS
+	swizzle_small(rgba, srcW, srcH, initW, shift, rgb8, tiled);
+#else
 	swizzle_rgba(rgba, srcW, srcH, texW, bpp, tiled);
+#endif
 
 	// No mipmaps, unlike model3d.c and world.c. Halving a padded texture would blend the
 	// padding into the art's edge, and these are menu quads drawn at about 1:1 anyway.
@@ -822,9 +888,9 @@ void texcache_init(TexCache* c) {
 // ago goes first. It has to be off and empty while a world is open, because world.c sizes
 // its section pager from the free linear heap in world_open(); main.c sees to that.
 #define TEX_POOL_MAX   192
-#define TEX_POOL_BYTES (8u << 20)
+#define TEX_POOL_BYTES ((NFS_O3DS ? 2u : 8u) << 20)
 // Linear heap a texture must leave free to be parked rather than deleted.
-#define TEX_POOL_MARGIN (24u << 20)
+#define TEX_POOL_MARGIN ((NFS_O3DS ? 12u : 24u) << 20)
 
 // A parked texture. w, h, fmt and len are the pack entry's (TexCacheSlot::key).
 typedef struct {
@@ -905,7 +971,7 @@ static u8* decode_entry_rgba(const TexPackEntry* e);
 // this keeps the swizzled bytes in the ordinary heap. Getting a texture back is one copy
 // into a new linear block, with no card read and no decoding.
 #define TEX_RAM_MAX    160
-#define TEX_RAM_BYTES  (2u << 20)
+#define TEX_RAM_BYTES  ((NFS_O3DS ? 1u : 2u) << 20)
 #define TEX_RAM_FLOOR  (6u << 20)   // ordinary heap that must stay free
 
 // One stored texture.
@@ -1008,7 +1074,7 @@ static bool ramUpload(const TexPackEntry* e, C3D_Tex* tex, Tex3DS_SubTexture* su
 	C3D_TexSetFilter(tex, GPU_LINEAR, GPU_LINEAR);
 	C3D_TexSetWrap(tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 	C3D_TexFlush(tex);
-	subtex_for(subtex, r->w, r->h, r->texW, r->texH);
+	subtex_for(subtex, r->w, r->h, next_pow2(r->w), next_pow2(r->h));
 	r->stamp = ++s_ramClock;
 	return true;
 }
@@ -1025,6 +1091,18 @@ bool texcache_ram_warm(const TexPack* pack, u32 hash) {
 	const int texW = next_pow2(e->width), texH = next_pow2(e->height);
 	const bool rgb8 = rgba_is_rgb8(rgba, e->width, e->height, texW, texH);
 	const int bpp = rgb8 ? 3 : 4;
+#if NFS_O3DS
+	(void)bpp;
+	const int shift = small_shift(e->width, e->height);
+	TexRamSlot* r = ramNew(e, (u32)(texW >> shift) * (u32)(texH >> shift) * 2);
+	if (r) {
+		r->texW = (u16)(texW >> shift);
+		r->texH = (u16)(texH >> shift);
+		r->tex = rgb8 ? GPU_RGB565 : GPU_RGBA4;
+		memset(r->px, 0, r->bytes);
+		swizzle_small(rgba, e->width, e->height, texW >> shift, shift, rgb8, r->px);
+	}
+#else
 	TexRamSlot* r = ramNew(e, (u32)texW * (u32)texH * (u32)bpp);
 	if (r) {
 		r->texW = (u16)texW;
@@ -1033,6 +1111,7 @@ bool texcache_ram_warm(const TexPack* pack, u32 hash) {
 		memset(r->px, 0, r->bytes);
 		swizzle_rgba(rgba, e->width, e->height, texW, bpp, r->px);
 	}
+#endif
 	free(rgba);
 	return true;
 }
@@ -1117,6 +1196,11 @@ static void halve_rgba(u8* rgba, u16* w, u16* h) {
 
 bool texpack_decode_entry(const TexPackEntry* e, int maxDim, bool opaqueIfAlphaEmpty,
 		C3D_Tex* tex, Tex3DS_SubTexture* subtex) {
+	return texpack_decode_entry_painted(e, maxDim, opaqueIfAlphaEmpty, NULL, tex, subtex);
+}
+
+bool texpack_decode_entry_painted(const TexPackEntry* e, int maxDim, bool opaqueIfAlphaEmpty,
+		TexPaint paint, C3D_Tex* tex, Tex3DS_SubTexture* subtex) {
 	u8* rgba = decode_entry_rgba(e);
 	if (!rgba)
 		return false;
@@ -1138,6 +1222,8 @@ bool texpack_decode_entry(const TexPackEntry* e, int maxDim, bool opaqueIfAlphaE
 				rgba[i * 4 + 3] = 255;
 		}
 	}
+	if (paint)
+		paint(rgba, w, h);
 	// Halve until it fits, as long as both sides are even.
 	while (maxDim > 0 && ((int)w > maxDim || (int)h > maxDim) &&
 			(w & 1) == 0 && (h & 1) == 0 && w > 1 && h > 1)

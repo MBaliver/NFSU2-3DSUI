@@ -8,6 +8,7 @@
 #include <strings.h>
 
 #include "dbglog.h"
+#include "edition.h"
 #include "options.h"
 #include "portstr.h"
 
@@ -26,13 +27,16 @@ static void dlogf(const char* fmt, ...) {
 
 // The 3DS control at each of UI_OptionsController's fourteen slots. Slot 2 is the stick
 // and slots 3-6 the D-pad, which free roam's screens sit on. Retail's pad has four
-// shoulder buttons, so two of the slots fall on ZL and ZR, which only a New 3DS has
-// (the only console the port runs on). The comments count from 1, as the picture does.
+// shoulder buttons, so two of the slots fall on ZL and ZR, which only a New 3DS has.
+// On an Old 3DS o3dsinput.c makes those of SELECT and the D-Pad. The comments count
+// from 1, as the picture does.
+#define NAME_ZR (NFS_O3DS ? "SELECT+Up" : "ZR")
+#define NAME_ZL (NFS_O3DS ? "SELECT+Down" : "ZL")
 static const struct {
 	u32 keys;         // the KEY_ bits, 0 for the stick (read as an axis)
 	const char* name; // what the Controls page and the .controls file call it
 } kSlot[CONTROLS_SLOTS] = {
-	{ KEY_ZR,     "ZR"          }, //  1
+	{ KEY_ZR,     NAME_ZR       }, //  1
 	{ KEY_B,      "B"           }, //  2
 	{ 0,          "Circle Pad"  }, //  3  steered, not pressed
 	{ KEY_DUP,    "D-Pad Up"    }, //  4
@@ -41,7 +45,7 @@ static const struct {
 	{ KEY_DRIGHT, "D-Pad Right" }, //  7
 	{ KEY_X,      "X"           }, //  8
 	{ KEY_A,      "A"           }, //  9
-	{ KEY_ZL,     "ZL"          }, // 10
+	{ KEY_ZL,     NAME_ZL       }, // 10
 	{ KEY_Y,      "Y"           }, // 11
 	{ KEY_L,      "L"           }, // 12
 	{ KEY_R,      "R"           }, // 13
@@ -228,7 +232,7 @@ void controls_step(int i, bool right) {
 }
 
 static void path(char* out, int cap, const char* savePath, const char* ext) {
-	snprintf(out, cap, "%s.controls%s", savePath, ext);
+	snprintf(out, cap, "%s.controls%s%s", savePath, EDITION_FILE_EXT, ext);
 }
 
 // Slot of a button name from the file: -1 for "None", -2 if there is no such button.
@@ -318,7 +322,8 @@ bool controls_save(const char* savePath) {
 		return false;
 	}
 	fprintf(f, "# Need for Speed Underground 2 (3DS) controls: Action=Button, one button each.\n");
-	fprintf(f, "# Buttons: A B X Y L R ZL ZR SELECT, D-Pad Up/Down/Left/Right, or None. Steer\n");
+	fprintf(f, "# Buttons: A B X Y L R %s %s SELECT, D-Pad Up/Down/Left/Right, or None. Steer\n",
+		NAME_ZL, NAME_ZR);
 	fprintf(f, "# is the Circle Pad and pause is START. Delete this file for the default.\n");
 	for (int i = 0; i < CONTROLS_ACTIONS; i++)
 		fprintf(f, "%s=%s\n", kAction[i].key, fileName(s_slot[i]));

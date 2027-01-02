@@ -419,64 +419,106 @@ static unsigned vp6_get_nb_null(VP56Context *s)
     return val;
 }
 
+/* The bits at `pos`, first bit at the top; at least 25 are valid. */
+static av_always_inline uint32_t peek_bits(const uint8_t *buf, unsigned pos)
+{
+    return AV_RB32(buf + (pos >> 3)) << (pos & 7);
+}
+
+/* A code of up to two tables' depth from the top of `bits`. The length goes to *len. */
+static av_always_inline int peek_vlc(uint32_t bits, const VLCElem *table, int tableBits, int *len)
+{
+    const VLCElem *e = &table[bits >> (32 - tableBits)];
+    if (e->len < 0) {
+        const int more = -e->len;
+        e = &table[e->sym + ((bits << tableBits) >> (32 - more))];
+        *len = tableBits + e->len;
+        return e->sym;
+    }
+    *len = e->len;
+    return e->sym;
+}
+
+/* A code has at most 11 bits (12 symbols), so one look at the stream holds a
+ * coefficient's code, its extra bits (up to 11) and its sign, or a run's (11 + 8 + 6). */
 static int vp6_parse_coeff_huffman(VP56Context *s)
 {
-    VP56Model *model = s->modelp;
-    uint8_t *permute = s->idct_scantable;
-    VLC *vlc_coeff;
-    int sign, coeff_idx;
-    int b, cg, idx;
-    int pt = 0;    /* plane type (0 for Y, 1 for U or V) */
+    const VP56Model *model = s->modelp;
+    const uint8_t *permute = s->idct_scantable;
+    const uint8_t *buf = s->gb.buffer;
+    const int end = s->gb.size_in_bits, dequant = s->dequant_ac;
+    unsigned pos = s->gb.index;
+    int b;
 
     for (b=0; b<6; b++) {
-        int ct = 0;    /* code type */
-        if (b > 3) pt = 1;
-        vlc_coeff = &s->dccv_vlc[pt];
+        const int pt = b > 3;    /* plane type (0 for Y, 1 for U or V) */
+        const VLCElem *table = s->dccv_vlc[pt].table;
+        int16_t *block = s->block_coeff[b];
+        int coeff_idx = 0;
 
-        for (coeff_idx = 0;;) {
+        for (;;) {
+            int ct = 0;          /* code type */
             int run = 1;
             if (coeff_idx<2 && s->nb_null[coeff_idx][pt]) {
                 s->nb_null[coeff_idx][pt]--;
                 if (coeff_idx)
                     break;
             } else {
-                if (get_bits_left(&s->gb) <= 0)
+                uint32_t bits;
+                int len, coeff;
+                if ((int)pos >= end) {
+                    s->gb.index = pos;
                     return AVERROR_INVALIDDATA;
-                int coeff = get_vlc2(&s->gb, vlc_coeff->table, AC_DC_HUFF_BITS, 2);
+                }
+                bits = peek_bits(buf, pos);
+                coeff = peek_vlc(bits, table, AC_DC_HUFF_BITS, &len);
+                pos += len;
+                bits <<= len;
                 if (coeff == 0) {
                     if (coeff_idx) {
-                        int pt = (coeff_idx >= 6);
-                        run += get_vlc2(&s->gb, s->runv_vlc[pt].table, RUN_HUFF_BITS, 1);
-                        if (run >= 9)
-                            run += get_bits(&s->gb, 6);
-                    } else
+                        run += peek_vlc(bits, s->runv_vlc[coeff_idx >= 6].table, RUN_HUFF_BITS, &len);
+                        pos += len;
+                        if (run >= 9) {
+                            run += (bits << len) >> 26;
+                            pos += 6;
+                        }
+                    } else {
+                        s->gb.index = pos;
                         s->nb_null[0][pt] = vp6_get_nb_null(s);
-                    ct = 0;
+                        pos = s->gb.index;
+                    }
                 } else if (coeff == 11) {  /* end of block */
-                    if (coeff_idx == 1)    /* first AC coeff ? */
+                    if (coeff_idx == 1) {  /* first AC coeff ? */
+                        s->gb.index = pos;
                         s->nb_null[1][pt] = vp6_get_nb_null(s);
+                        pos = s->gb.index;
+                    }
                     break;
                 } else {
-                    int coeff2 = ff_vp56_coeff_bias[coeff];
-                    if (coeff > 4)
-                        coeff2 += get_bits(&s->gb, coeff <= 9 ? coeff - 4 : 11);
-                    ct = 1 + (coeff2 > 1);
-                    sign = get_bits1(&s->gb);
-                    coeff2 = (coeff2 ^ -sign) + sign;
+                    int value = ff_vp56_coeff_bias[coeff];
+                    if (coeff > 4) {
+                        const int extra = coeff <= 9 ? coeff - 4 : 11;
+                        value += bits >> (32 - extra);
+                        bits <<= extra;
+                        pos += extra;
+                    }
+                    ct = 1 + (value > 1);
+                    if ((int32_t)bits < 0)
+                        value = -value;
+                    pos++;
                     if (coeff_idx)
-                        coeff2 *= s->dequant_ac;
-                    idx = model->coeff_index_to_pos[coeff_idx];
-                    s->block_coeff[b][permute[idx]] = coeff2;
+                        value *= dequant;
+                    block[permute[model->coeff_index_to_pos[coeff_idx]]] = value;
                 }
             }
-            coeff_idx+=run;
+            coeff_idx += run;
             if (coeff_idx >= 64)
                 break;
-            cg = FFMIN(vp6_coeff_groups[coeff_idx], 3);
-            vlc_coeff = &s->ract_vlc[pt][ct][cg];
+            table = s->ract_vlc[pt][ct][FFMIN(vp6_coeff_groups[coeff_idx], 3)].table;
         }
         s->idct_selector[b] = model->coeff_index_to_idct_selector[FFMIN(coeff_idx, 63)];
     }
+    s->gb.index = pos;
     return 0;
 }
 
