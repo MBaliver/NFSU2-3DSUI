@@ -48,7 +48,11 @@ typedef struct {
 // channel up and play on without one (sfxChanFind, audioUpdate).
 #define SFX_VOICES    48
 
-#define AUDIO_HEADROOM 0.8f     // NDSP master volume, about -2 dB (audioInit)
+// PORT: retail's mix is made for a TV's or a PC's amplifier, and its loudest moments stay
+// well under full scale. Every channel is raised by this for the console's small speakers,
+// and the output stage holds the sum down when a lot sounds at once.
+#define AUDIO_BOOST    1.5f
+#define AUDIO_MASTER   1.0f     // NDSP master volume with nothing held down
 
 // One streaming slot (AudioMusicSlot).
 typedef struct {
@@ -198,13 +202,15 @@ static float busGain(int bus)
 //  * a stopped AEMS voice fades out over MIX_FADE_FRAMES, and only then is its
 //    channel cleared and free again;
 //  * the master volume comes down at once when what is sounding could sum past
-//    full scale (every source counted at full scale), and goes back up slowly.
+//    MIX_CEILING (every source counted at full scale), and goes back up slowly.
 
 #define MIX_CHANNELS    24
 #define MIX_GLIDE       0.3f    // of the way to the new gain per DSP frame, ~14 ms
 #define MIX_SETTLE      0.0005f // close enough to the target to land on it
 #define MIX_FADE_FRAMES 6       // ~29 ms
-#define MIX_CEILING     1.0f    // the summed front gain the master keeps under
+// The summed front gain the master keeps under, full scale being 1. Sources hardly ever
+// peak together: a mix at this sum measures just under full scale.
+#define MIX_CEILING     1.5f
 #define MIX_RELEASE     0.01f   // of the way back up per DSP frame, ~0.5 s
 
 enum { MIX_IDLE, MIX_ON, MIX_FADING };
@@ -218,18 +224,25 @@ typedef struct {
 
 static MixChan   s_mix[MIX_CHANNELS];
 static LightLock s_mixLock;
-static float     s_master = AUDIO_HEADROOM, s_masterSent = AUDIO_HEADROOM;
-static float     s_dbgLoad, s_dbgMasterLow = AUDIO_HEADROOM;   // since audioDebugMix()
+static float     s_master = AUDIO_MASTER, s_masterSent = AUDIO_MASTER;
+static float     s_dbgLoad, s_dbgMasterLow = AUDIO_MASTER;   // since audioDebugMix()
 static int       s_dbgRefused;                                  // starts with no voice free
 static int       s_dbgStolen;                                   // channels taken off a quieter voice
+
+// A gain as the DSP gets it: raised, and never past 1.
+static float mixOut(float g)
+{
+	g *= AUDIO_BOOST;
+	return g > 1.0f ? 1.0f : g;
+}
 
 // Sends front gains to NDSP. Caller holds s_mixLock.
 static void mixWrite(int ch, const float g[2])
 {
 	float mix[12];
 	memset(mix, 0, sizeof(mix));
-	mix[0] = g[0];   // front pair only, as buildMix
-	mix[1] = g[1];
+	mix[0] = mixOut(g[0]);   // front pair only, as buildMix
+	mix[1] = mixOut(g[1]);
 	ndspChnSetMix(ch, mix);
 }
 
@@ -343,12 +356,12 @@ static void mixPump(void)
 			mixWrite(ch, m->cur);
 		}
 		if (ndspChnIsPlaying(ch) && !ndspChnIsPaused(ch)) {
-			load[0] += m->cur[0];
-			load[1] += m->cur[1];
+			load[0] += mixOut(m->cur[0]);
+			load[1] += mixOut(m->cur[1]);
 		}
 	}
 	const float l = load[0] > load[1] ? load[0] : load[1];
-	float want = AUDIO_HEADROOM;
+	float want = AUDIO_MASTER;
 	if (l * want > MIX_CEILING) want = MIX_CEILING / l;
 	if (want < s_master) s_master = want;
 	else                 s_master += (want - s_master) * MIX_RELEASE;
@@ -1135,15 +1148,15 @@ bool audioInit(void)
 
 	ndspSetOutputMode(NDSP_OUTPUT_STEREO);
 	ndspSetClippingMode(NDSP_CLIP_SOFT);
-	// Headroom on the summed mix: music alone can reach full scale, and speech and
-	// effects land on top of it. NDSP_CLIP_SOFT rounds off what still gets over.
-	ndspSetMasterVol(AUDIO_HEADROOM);
+	// The output stage brings this down when a lot sounds at once. NDSP_CLIP_SOFT
+	// rounds off what still gets over.
+	ndspSetMasterVol(AUDIO_MASTER);
 
 	LightLock_Init(&s_musicLock);
 	LightLock_Init(&s_sfxLock);
 	LightLock_Init(&s_mixLock);
 	memset(s_mix, 0, sizeof(s_mix));
-	s_master = s_masterSent = s_dbgMasterLow = AUDIO_HEADROOM;
+	s_master = s_masterSent = s_dbgMasterLow = AUDIO_MASTER;
 	packetInit();   // sets the frame callback, so the output stage is ready first
 	memset(s_music, 0, sizeof(s_music));
 	memset(s_sfx, 0, sizeof(s_sfx));

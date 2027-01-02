@@ -969,11 +969,11 @@ static void fogInfo(float I, RainFog* f) {
 	f->floor = fl > 0.6f ? 0.6f : fl;
 }
 
-bool rain_fog(RainFog* wet, RainFog* dry) {
-	if (!s.open || !s.normalFogLayer || !(s.intensity > 0.0f))
+bool rain_fog(RainFog* fog) {
+	// A captured set always has a start; zero means none has been read yet.
+	if (!s.open || !s.normalFogLayer || !(s.normalFog.values[1] > 0.0f))
 		return false;
-	fogInfo(s.intensity, wet);
-	fogInfo(0.0f, dry);
+	fogInfo(s.intensity, fog);
 	return true;
 }
 
@@ -988,14 +988,14 @@ float rain_fog_visibility(const RainFog* f, float z) {
 }
 
 void rain_describe(char* out, int size) {
-	RainFog wet = { 0.0f, 1.0f }, dry = { 0.0f, 1.0f };
-	const bool fog = rain_fog(&wet, &dry);
+	RainFog fi = { 0.0f, 1.0f };
+	const bool fog = rain_fog(&fi);
 	snprintf(out, (size_t)size,
 		"rain: intensity %.2f (want %.2f, front %.2f, set %d) damp %.2f drops %d/%d "
 		"drawn %d cover car %d ahead %d wind %.2f,%.2f fog %s start %.0f floor %.2f "
-		"(dry %.0f %.2f) lens %d/%d drawn %d%s",
+		"lens %d/%d drawn %d%s",
 		s.intensity, s.desired, s.wave, s.rainSet, s.damp, s.count[0], s.active,
 		s.lastQuads, s.coverCar, s.coverAhead, s.wind[0], s.wind[1], fog ? "on" : "off",
-		wet.start, wet.floor, dry.start, dry.floor, s.lensCount, LENS_DROPS, s.lensDrawn,
+		fi.start, fi.floor, s.lensCount, LENS_DROPS, s.lensDrawn,
 		s.lensOk ? "" : " (no RAINDROPPC)");
 }

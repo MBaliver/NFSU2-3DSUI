@@ -87,10 +87,8 @@
 #define LOAD_RADIUS  260.0f
 #define DROP_RADIUS  420.0f
 #endif
-// Beyond this a section is not drawn: by here the fog (WORLD_FOG_DENSITY,
-// main.c) has already turned it the colour of the horizon, so move the two
-// together. Must stay inside DROP_RADIUS, or the pager drops sections the drawer
-// still wants.
+// Beyond this a section is not drawn. Must stay inside DROP_RADIUS, or the
+// pager drops sections the drawer still wants.
 #define DRAW_RADIUS  (NFS_O3DS ? 260.0f : 400.0f)
 
 // Which level of detail a prop is drawn at is retail's own choice, made per

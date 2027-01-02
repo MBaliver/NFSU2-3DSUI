@@ -31251,11 +31251,17 @@ static bool worldSetPath(const Config* cfg, const char* fmt, char* out, size_t c
 // fog and the screen clear.
 #define WORLD_FOG_RGB      0x243044u
 
-// Fog is exp(-(density * z)^gradient). The density makes it about 97% at world.c's
-// DRAW_RADIUS (400 m), which hides the edge of the loaded world, while 100 m is only
-// 22% fogged. Solve it again if DRAW_RADIUS changes.
-#define WORLD_FOG_DENSITY  0.00468f
-#define WORLD_FOG_GRADIENT 2.0f
+// The fog until the track's own has been read at the car (rain.h rain_fog): the city's
+// most common start, and the least visibility retail's dry fog goes down to.
+#define WORLD_FOG_START    125.0f
+#define WORLD_FOG_FLOOR    0.6f
+
+// The world fog's curve at depth `z` for model3d_fog_curve(); ctx is its RainFog.
+static float worldFogVis(float z, const void* ctx) {
+	return rain_fog_visibility((const RainFog*)ctx, z);
+}
+
+static RainFog g_worldFog;
 
 // The blob shadow under a car (tools/shadow_pack.py): a unit disc scaled to the car's body
 // box. PORT: just a blob, not a projection of the car. The spread is a fraction of the
@@ -37181,10 +37187,11 @@ static bool worldEnter(const Config* cfg, void (*tick)(void*), void* tickUd) {
 	uiKeepWarm(cfg);
 	worldEnterStep("in-world screens", tick, tickUd);
 
-	// Set once: the fog table depends on the projection's near and far planes,
-	// which never change. The world pass turns fog on each frame.
-	model3d_fog_set(WORLD_FOG_RGB, WORLD_FOG_DENSITY, WORLD_FOG_GRADIENT,
-		WORLD_NEAR, WORLD_FAR);
+	// The colour and the projection's planes never change; worldFogTick() moves the
+	// curve. The world pass turns fog on each frame.
+	g_worldFog = (RainFog){ WORLD_FOG_START, WORLD_FOG_FLOOR };
+	model3d_fog_curve(worldFogVis, &g_worldFog);
+	model3d_fog_set(WORLD_FOG_RGB, WORLD_NEAR, WORLD_FAR);
 
 	g_worldHits = 0;
 	g_worldTouching = false;
@@ -48600,44 +48607,18 @@ static void trackCarCamera(float eye[3], float look[3], float up[3], float* fovD
 	*fovDeg = (float)fov * (360.0f / 65536.0f);
 }
 
-// The rain's share of the world fog at depth `z` (rain.h rain_fog): retail's fog
-// visibility with the rain over the one without, never above 1, so the port's own
-// curve is untouched in the dry. ctx is the [wet, dry] pair.
-static float rainFogMul(float z, const void* ctx) {
-	const RainFog* f = (const RainFog*)ctx;
-	const float dry = rain_fog_visibility(&f[1], z);
-	const float r = rain_fog_visibility(&f[0], z) / (dry > 0.001f ? dry : 0.001f);
-	return r > 1.0f ? 1.0f : r;
-}
-
-// Hands the rain's fog to the renderer, rebuilt only when it moves (half a metre of
+// Hands the fog at the car to the renderer, rebuilt only when it moves (a metre of
 // start, 0.005 of floor) and at most every 0.25 s: each new LUT is a 128-word
 // upload and a flush.
-static void rainFogTick(float dt) {
-	static RainFog cur[2];
-	static bool on;
+static void worldFogTick(float dt) {
 	static float wait;
-	RainFog f[2];
+	RainFog f;
 	wait -= dt;
-	if (!rain_fog(&f[0], &f[1])) {
-		if (on)
-			model3d_fog_shape(NULL, NULL);
-		on = false;
+	if (wait > 0.0f || !rain_fog(&f) || (fabsf(f.start - g_worldFog.start) < 1.0f
+			&& fabsf(f.floor - g_worldFog.floor) < 0.005f))
 		return;
-	}
-	if (on) {
-		if (wait > 0.0f)
-			return;
-		bool moved = false;
-		for (int i = 0; i < 2; i++)
-			moved |= fabsf(f[i].start - cur[i].start) >= 0.5f
-				|| fabsf(f[i].floor - cur[i].floor) >= 0.005f;
-		if (!moved)
-			return;
-	}
-	memcpy(cur, f, sizeof(cur));
-	model3d_fog_shape(rainFogMul, cur);
-	on = true;
+	g_worldFog = f;
+	model3d_fog_curve(worldFogVis, &g_worldFog);
 	wait = 0.25f;
 }
 
@@ -48652,7 +48633,7 @@ static void rainTick(float dt) {
 	in.worldTime = (float)g_worldTimer * 0.00025f;
 	in.playerDriven = true;
 	rain_update(dt, &in, g_dbgRain);
-	rainFogTick(dt);
+	worldFogTick(dt);
 	// DbgLensHold: freeze the lens drops that many seconds into the rain.
 	static float lensRain;
 	lensRain = rain_intensity() > 0.0f ? lensRain + dt : 0.0f;

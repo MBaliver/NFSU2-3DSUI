@@ -417,17 +417,16 @@ void model3d_draw_baked(const Model3D* m, const C3D_Mtx* mvp, float ambient,
 
 // ------------------------------------------------------------ distance fog
 //
-// The PICA200's fixed-function fog unit, which hides the edge of the draw radius.
-// `rgb` is 0xRRGGBB and wants to be the skydome's horizon colour; `density` and
-// `gradient` are the terms of exp(-(density*z)^gradient); `nearZ`/`farZ` must
-// match the projection the geometry is drawn with, because the fog LUT is indexed
-// by window depth and those are what linearise it.
+// The PICA200's fixed-function fog unit.
+// `rgb` is 0xRRGGBB and wants to be the skydome's horizon colour; `nearZ`/`farZ`
+// must match the projection the geometry is drawn with, because the fog LUT is
+// indexed by window depth and those are what linearise it.
 //
 // Setting fog does not turn it on. It stays off until model3d_fog_enable(true)
 // and has to be turned off again before anything that must not be fogged --
 // the 2D passes above all, which draw at a window depth the fog curve reads as
 // the far plane and would come out solid fog colour.
-void model3d_fog_set(u32 rgb, float density, float gradient, float nearZ, float farZ);
+void model3d_fog_set(u32 rgb, float nearZ, float farZ);
 void model3d_fog_enable(bool on);
 // For a pass outside this module that binds its own program and quad (trails.c,
 // smear.c, bleach.c): call once they are bound, before the first real draw.
@@ -438,10 +437,10 @@ void model3d_post_pass_prime(void);
 // once all its state is set, right before the first draw. The fog stays as it is.
 // Only the Old 3DS edition needs it; it does nothing in the other.
 void model3d_draw_prime(void);
-// A multiplier on the fog's visibility (1 = clear) per eye depth z, laid over
-// the curve model3d_fog_set builds; NULL for none (the rain's share).
-// `ctx` must outlive the shape. The LUT goes up on the next fog enable.
-void model3d_fog_shape(float (*mul)(float z, const void* ctx), const void* ctx);
+// The fog's curve: `vis` gives the visibility (1 = clear) at an eye depth z.
+// There is no fog until one is set. `ctx` must outlive the curve. The LUT goes up
+// on the next fog enable.
+void model3d_fog_curve(float (*vis)(float z, const void* ctx), const void* ctx);
 
 // Draws a lit car standing on the world plane at `pos` -- the point its wheels
 // touch, which is *not* the model's own origin: the lift from the origin down

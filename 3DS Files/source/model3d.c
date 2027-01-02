@@ -1254,7 +1254,7 @@ void model3d_set_textures(Model3D* m, C3D_Tex* const* textures) {
 // ------------------------------------------------------------ distance fog
 //
 // One LUT and one colour for the whole world pass. The LUT is rebuilt only when
-// the terms change (FogLut_Exp() is 128 expf/powf calls).
+// the curve changes.
 //
 // zFlip is false: FogLut_CalcZ() maps index 0 to `far` and 1 to `near`, i.e. the
 // table already assumes the reversed depth this project uses (GPU_GREATER against
@@ -1291,51 +1291,60 @@ static u16* s_fogPrimeIdx = NULL;
 #define PRIME_PAD 32
 u32 g_fogPrimes = 0;   // primes drawn, for GDB
 
-// The fog curve's terms, and the optional multiplier (model3d_fog_shape).
+// The fog's curve (model3d_fog_curve) and the projection's planes.
+static float s_fogNear, s_fogFar;
+static float (*s_fogVis)(float z, const void* ctx) = NULL;
+static const void* s_fogCtx = NULL;
 
-static float s_fogDensity, s_fogGradient, s_fogNear, s_fogFar;
-static float (*s_fogMul)(float z, const void* ctx) = NULL;
-static const void* s_fogMulCtx = NULL;
+// How far the fitted last step below looks, metres: about the draw radius.
+#define FOG_FIT_FAR 400.0f
 
-// FogLut_Exp's own loop (citro3d fog.c), each entry times the shape's
-// multiplier at that entry's depth.
+// Fills the LUT from the curve. Entry i is the visibility at FogLut_CalcZ(i / 128),
+// and the GPU goes straight from one entry to the next in window depth.
 static void fogBuildLut(void) {
-	if (!s_fogMul) {
-		FogLut_Exp(&s_fogLut, s_fogDensity, s_fogGradient, s_fogNear, s_fogFar);
-		return;
+	float v[129], data[256];
+	for (int i = 1; i <= 128; i++)
+		v[i] = s_fogVis(FogLut_CalcZ((float)i / 128.0f, s_fogNear, s_fogFar), s_fogCtx);
+	// The entries crowd the near plane: a single step covers all from about 57 m to the
+	// far plane. Its far end is fitted by least squares, so the step is right on average
+	// over the visible range instead of only at the far plane.
+	float num = 0.0f, den = 0.0f;
+	for (float z = FogLut_CalcZ(1.0f / 128.0f, s_fogNear, s_fogFar); z <= FOG_FIT_FAR; z += 10.0f) {
+		const float d = s_fogNear * (s_fogFar - z) / (z * (s_fogFar - s_fogNear));   // z's window depth
+		const float k = 1.0f - d * 128.0f;
+		num += k * (s_fogVis(z, s_fogCtx) - v[1] * (1.0f - k));
+		den += k * k;
 	}
-	float data[256];
-	for (int i = 0; i <= 128; i++) {
-		const float x = FogLut_CalcZ((float)i / 128.0f, s_fogNear, s_fogFar);
-		const float val = expf(-powf(s_fogDensity * x, s_fogGradient)) * s_fogMul(x, s_fogMulCtx);
-		if (i < 128)
-			data[i] = val;
-		if (i > 0)
-			data[i + 127] = val - data[i - 1];
+	v[0] = den > 0.0f ? num / den : v[1];
+	v[0] = v[0] < 0.0f ? 0.0f : v[0] > v[1] ? v[1] : v[0];
+	for (int i = 0; i < 128; i++) {
+		data[i] = v[i];
+		data[i + 128] = v[i + 1] - v[i];
 	}
 	FogLut_FromArray(&s_fogLut, data);
-}
-
-void model3d_fog_shape(float (*mul)(float z, const void* ctx), const void* ctx) {
-	s_fogMul = mul;
-	s_fogMulCtx = ctx;
-	if (!s_fogReady)
-		return;
-	fogBuildLut();
 	s_fogLutDirty = true;
 }
 
-void model3d_fog_set(u32 rgb, float density, float gradient, float nearZ, float farZ) {
-	s_fogDensity = density;
-	s_fogGradient = gradient;
+// The LUT needs both the planes and the curve; whichever comes last builds it.
+static void fogChanged(void) {
+	s_fogReady = s_fogVis && s_fogFar > s_fogNear;
+	if (s_fogReady)
+		fogBuildLut();
+}
+
+void model3d_fog_curve(float (*vis)(float z, const void* ctx), const void* ctx) {
+	s_fogVis = vis;
+	s_fogCtx = ctx;
+	fogChanged();
+}
+
+void model3d_fog_set(u32 rgb, float nearZ, float farZ) {
 	s_fogNear = nearZ;
 	s_fogFar = farZ;
-	fogBuildLut();
 	// The fog unit's colour register is 0x00BBGGRR, the reverse of the
 	// 0xRRGGBB callers think in.
 	s_fogColor = ((rgb & 0xFFu) << 16) | (rgb & 0xFF00u) | ((rgb >> 16) & 0xFFu);
-	s_fogReady = true;
-	s_fogLutDirty = true;
+	fogChanged();
 	if (s_fogOn)
 		model3d_fog_enable(true);
 }

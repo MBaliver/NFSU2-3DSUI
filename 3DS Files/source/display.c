@@ -186,8 +186,7 @@ static void preset(DisplaySettings* d) {
 	}
 
 	// PORT: at its first-run level the Old 3DS edition keeps the near scenery's full
-	// models (model3d.c's shorter range thins the rest) and the fog that hides
-	// where the street ends.
+	// models (model3d.c's shorter range thins the rest) and the fog.
 	if (NFS_O3DS && L == 2) {
 		b->worldLod = 2;
 		b->fog = 1;

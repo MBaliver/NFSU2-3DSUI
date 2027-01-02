@@ -150,7 +150,9 @@ The apps are built from the Python in `tools/` (`python tools/build_apps.py`
 rebuilds them). On any system, the same runs from Python 3 with numpy,
 lz4, pefile, unicorn and capstone installed, and ffmpeg (with
 libx264), vgmstream-cli, dspenc and etmenc on the PATH, and devkitPro's `tex3ds`
-(the tracks' textures; the Windows apps carry their own in `bin/tex3ds`):
+(the tracks' textures; the Windows apps carry their own in `bin/tex3ds`).
+dspenc and etmenc are one C file each: `gcc -O2 -o dspenc tools/src/dspenc.c -lm`,
+and the same for etmenc:
 
 ```
 python3 tools/stage.py --pc "<PC game folder>" --gamedir <SD>/nfsu2
